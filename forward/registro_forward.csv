@@ -1,2 +1,3 @@
 ID,Preset,Strumento,Direzione,Ingresso (UTC),Ingresso (Roma),Entry,SL,TP,Stop %,Stato,Uscita (Roma),Uscita per,R,Registrato il (UTC),Chiuso il (UTC),Note
 Microsoft (MSFT)|2026-11-19 15:30,D1H4H1_zone_H123,Microsoft (MSFT),buy,2026-11-19 15:30,2026-11-19 16:30,514.78,492.33581,557.653741,4.36,CHIUSO,2026-11-20 15:30,SL,-1.023,2026-11-19 20:30,2026-11-23 16:16,
+Coca-Cola (KO)|2026-12-01 14:30,D1H4H1_zone_H123,Coca-Cola (KO),buy,2026-12-01 14:30,2026-12-01 15:30,94.66,91.959437,100.379962,2.853,APERTO,,,,2026-12-02 03:36,,
