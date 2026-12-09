@@ -1,6 +1,6 @@
 # Strategia RSI(2) in trend — sistema semplice per il conto demo
 
-Versione 1.0 · avviata il 30/11/2026 · Progetto Roadmap Trading
+Versione 1.1 · 09/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
 Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 
 > **Strategia NON validata.** Serve per il test sul conto **demo** eToro. Il demo è la verifica.
@@ -17,9 +17,11 @@ Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 | 4 | **Ordini**: SL = entrata − 2 × ATR(20) · TP = entrata + 2 × ATR(20) (rapporto 1:1) |
 | 5 | **Tempo**: se dopo 10 sedute non è uscita, si chiude alla chiusura della 10ª seduta |
 | 6 | Una sola posizione per strumento, solo acquisti |
+| 7 | **Al massimo 12 posizioni aperte insieme**: se i segnali sono di più, si prendono quelli con RSI(2) più basso |
 
-**Importo**: rischio 1% del capitale per trade = (capitale × 1%) / distanza SL × prezzo.
-Esempio: capitale 100.000 $, prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 1.000/6 = 166 azioni ≈ 16.600 $.
+**Importo**: rischio 0,5% del capitale per trade = (capitale × 0,5%) / distanza SL × prezzo.
+Esempio: capitale 62.000 $ → rischio 310 $; prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 310/6 = 51 azioni ≈ 5.200 $.
+Capitale, rischio e limite si cambiano con le variabili GitHub `CAPITALE`, `RISCHIO_PCT`, `MAX_POSIZIONI`.
 
 ## 2. Universo (46 strumenti)
 
@@ -34,8 +36,10 @@ Esempio: capitale 100.000 $, prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 1.000
 ## 3. Cosa arriva su Telegram ogni sera (lun–ven, ~22:40)
 
 1. **Nuovi segnali**: ticker, entrata indicativa, SL, TP, importo. Sono in ordine di RSI(2), dal più basso.
-2. **Posizioni teoriche aperte**: quelle che il sistema terrebbe aperte, con l'azione da fare
-   (per esempio "CHIUDERE domani" alla 10ª seduta).
+2. **Posizioni aperte (sistema)**: quelle che il sistema terrebbe aperte (massimo 12), con l'azione da fare
+   (per esempio "CHIUDERE domani" alla 10ª seduta). Se nel demo salti un segnale, il conteggio del sistema
+   non lo sa: tieni come riferimento il numero delle **tue** posizioni aperte.
+   I segnali esclusi per il limite sono elencati a parte: non vanno comprati.
 3. **Esposizione totale**: se supera il capitale, non si possono aprire tutte senza leva.
    In quel caso hanno precedenza i segnali più in alto nell'elenco.
 4. **Report Excel** allegato, con i fogli: Segnali operativi, Posizioni aperte, Chiusi ultimi 10 gg, Dati caricati, Regole.
@@ -63,7 +67,8 @@ Esempio: capitale 100.000 $, prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 1.000
   se non fa chiaramente meglio, il segnale non aggiunge valore.
 - Universo scelto nel 2026: titoli sopravvissuti e cresciuti, quindi la storia è ottimistica.
 - Spread stimato 0,10% [DA VERIFICARE su eToro]. Overnight fee non inclusa: vale per CFD e posizioni con leva [DA VERIFICARE].
-- Molte posizioni possono aprirsi insieme nei cali di mercato: rischio concentrato.
+- Molte posizioni possono aprirsi insieme nei cali di mercato: rischio concentrato (2008 e 2022 negativi nello storico).
+- Vantaggio sugli ingressi casuali al limite (t = 1,93 nel controllo del 09/12/2026).
 - Nessuna proiezione di rendimento. Il drawdown indicativo è nel controllo storico.
 
 ## 7. Registro versioni
@@ -71,3 +76,4 @@ Esempio: capitale 100.000 $, prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 1.000
 | Versione | Data | Modifica |
 |---|---|---|
 | 1.0 | 30/11/2026 | Prima versione. Sostituisce la pianificazione del forward test v5 (workflow `trading_v5.yml` ora solo manuale). |
+| 1.1 | 09/12/2026 | Rischio 0,5% (era 1%) e massimo 12 posizioni insieme, precedenza a RSI(2) più basso. Motivo: controllo storico v1.0 del 09/12 con 34 posizioni contemporanee e drawdown 63,6 R senza limite. Simulazione con il limite: ≈ 7%/anno, drawdown ≈ 21% (storico ottimistico). Vantaggio sugli ingressi casuali al limite (t = 1,93). Il report "storico" ora include il foglio Portafoglio. |

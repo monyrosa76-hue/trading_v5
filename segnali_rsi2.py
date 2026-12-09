@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
-# Versione 1.0 · 30/11/2026 · Progetto Roadmap Trading
+# Versione 1.1 · 09/12/2026 · Progetto Roadmap Trading
+#   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -10,6 +11,8 @@
 #   5. Tempo:    se dopo 10 sedute (la seduta d'ingresso conta come 1) non è uscita, si chiude
 #                alla chiusura della 10a seduta
 #   6. Una sola posizione per strumento; solo acquisti.
+#   7. Al massimo MAX_POSIZIONI (12) posizioni aperte insieme su tutto il portafoglio: se i segnali
+#      sono di più, si prendono quelli con RSI(2) più basso.
 #   Stessa candela con SL e TP entrambi toccati: si assume SL (ipotesi prudente).
 #   Apertura già oltre SL o TP (gap): uscita al prezzo di apertura.
 #
@@ -19,7 +22,7 @@
 #   selftest  -> test di causalità e di simulazione su dati sintetici (nessuna chiamata API)
 #
 # Variabili d'ambiente: TWELVEDATA_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (facoltativi),
-# CAPITALE (default 100000 $), RISCHIO_PCT (default 1), OUT_DIR (default OUTPUT), EVENTO (schedule/...).
+# CAPITALE (default 100000 $), RISCHIO_PCT (default 0.5), MAX_POSIZIONI (default 12), OUT_DIR (default OUTPUT), EVENTO (schedule/...).
 #
 # ATTENZIONE: strategia NON validata. Serve per il test in demo, non per denaro reale.
 
@@ -31,7 +34,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.0"
+VERSIONE = "1.1"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -42,7 +45,8 @@ MAX_SEDUTE = 10
 SPREAD_PCT = 0.10    # costo stimato andata+ritorno in % del prezzo [DA VERIFICARE su eToro]
 
 CAPITALE = float(os.environ.get("CAPITALE", "") or 100000)
-RISCHIO_PCT = float(os.environ.get("RISCHIO_PCT", "") or 1.0)
+RISCHIO_PCT = float(os.environ.get("RISCHIO_PCT", "") or 0.5)
+MAX_POSIZIONI = int(os.environ.get("MAX_POSIZIONI", "") or 12)
 OUT_DIR = os.environ.get("OUT_DIR", "") or "OUTPUT"
 API_KEY = (os.environ.get("TWELVEDATA_API_KEY") or "").strip()
 URL = "https://api.twelvedata.com/time_series"
@@ -207,6 +211,64 @@ def percorri(df, entra):
     return trade, pendente
 
 
+def portafoglio(dati, max_pos):
+    """Tutti gli strumenti insieme, giorno per giorno. Alla chiusura di ogni giorno: posizioni aperte =
+    quelle non ancora uscite (uscita dopo quel giorno). Tra i segnali degli strumenti liberi si prendono
+    quelli con RSI(2) più basso fino a max_pos posizioni. Ritorna (trade, pendenti, scartati_oggi):
+    pendenti = segnali dell'ultima candela presi (da eseguire domani), scartati_oggi = segnali
+    dell'ultima candela esclusi dal limite."""
+    idx = {n: dict(zip(df.time, range(len(df)))) for n, df in dati.items()}
+    date = sorted(set().union(*[set(df.time) for df in dati.values()]))
+    ultima = date[-1]
+    aperte = {}                                        # nome -> trade non ancora uscito
+    trade, pendenti, scartati = [], [], []
+    for d in date:
+        for n in [n for n, t in aperte.items() if t["uscita_data"] is not None and t["uscita_data"] <= d]:
+            del aperte[n]
+        cand = []
+        for n, df in dati.items():
+            i = idx[n].get(d)
+            if i is None or n in aperte or not df.segnale.values[i]:
+                continue
+            cand.append((float(df.rsi2.values[i]), n, i))
+        if not cand:
+            continue
+        cand.sort()
+        liberi = max_pos - len(aperte)
+        for k, (rsi, n, i) in enumerate(cand):
+            df = dati[n]
+            if k >= liberi:
+                if d == ultima:
+                    scartati.append({"nome": n, "i": i, "rsi": rsi})
+                continue
+            t = simula(df, i)
+            if t is None:                              # segnale sull'ultima candela: da eseguire domani
+                pendenti.append({"nome": n, "i": i, "rsi": rsi})
+                continue
+            t.update(nome=n, rsi=rsi, entrata_data=df.time.iloc[t["e"]],
+                     uscita_data=None if t["j"] is None else df.time.iloc[t["j"]])
+            trade.append(t)
+            aperte[n] = t
+    return trade, pendenti, scartati
+
+
+def equity_portafoglio(trade, capitale_iniziale=1.0):
+    """Capitale composto: ogni trade rischia RISCHIO_PCT del capitale al momento dell'ingresso."""
+    ev = []
+    for t in trade:
+        if t["j"] is not None:
+            ev.append((pd.Timestamp(t["entrata_data"]), 0, t)); ev.append((t["uscita_data"], 1, t))
+    ev.sort(key=lambda x: (x[0], x[1]))
+    eq, punti = capitale_iniziale, []
+    for d, tipo, t in ev:
+        if tipo == 0:
+            t["_rischio_eq"] = eq * RISCHIO_PCT / 100
+        else:
+            eq += t["R"] * t["_rischio_eq"]
+            punti.append((d, eq))
+    return pd.Series([e for _, e in punti], index=[d for d, _ in punti])
+
+
 def casuali(df, n_target, seme):
     """Controllo: ingressi casuali nei giorni in trend, stesse SL/TP/10 sedute, stesso n. di trade."""
     if n_target <= 0:
@@ -309,6 +371,8 @@ REGOLE_TESTO = [
                   "Se il prezzo eseguito è diverso dalla chiusura, mantenere le stesse DISTANZE in $"),
     ("5. Tempo", f"se dopo {MAX_SEDUTE} sedute non è uscita, chiudere alla chiusura della {MAX_SEDUTE}a seduta"),
     ("6. Posizioni", "una sola per strumento; solo acquisti"),
+    ("7. Limite", f"al massimo {MAX_POSIZIONI} posizioni aperte insieme; se i segnali sono di più, "
+                  "si prendono quelli con RSI(2) più basso"),
     ("Importo", f"rischio {RISCHIO_PCT:g}% di {fmt(CAPITALE, 0)} $ = (capitale x rischio) / distanza SL x prezzo"),
     ("Costi", f"spread stimato {SPREAD_PCT:g}% [DA VERIFICARE su eToro]; overnight fee non inclusa"),
     ("Limiti", "simulazione su prezzi giornalieri: slippage, gap e costi reali possono peggiorare i risultati"),
@@ -354,51 +418,42 @@ def run_segnali():
         return
 
     rischio_usd = CAPITALE * RISCHIO_PCT / 100
-    segnali, aperte, chiusi = [], [], []
-    for nome, df in dati.items():
-        sym, _, cls = UNIVERSO[nome]
-        n = len(df)
-        trade, pendente = percorri(df, df.segnale.values)
-        last = df.iloc[-1]
-        for t in trade:
-            if t["j"] is None:                        # posizione teorica ancora aperta
-                sedute = n - t["e"]
-                if sedute >= MAX_SEDUTE - 1:
-                    azione = f"CHIUDERE domani prima della chiusura USA ({MAX_SEDUTE}a seduta)"
-                else:
-                    azione = "Mantenere (SL e TP già impostati)"
-                aperte.append({"Strumento": nome, "Ticker": sym,
-                               "Data ingresso": f"{df.time.iloc[t['e']]:%d/%m/%Y}",
-                               "Prezzo ingresso": round(t["entrata"], 2), "SL": round(t["sl"], 2),
-                               "TP": round(t["tp"], 2), "Ultima chiusura": round(float(last.close), 2),
-                               "R non realizzato": round((last.close - t["entrata"]) / t["rischio"], 2),
-                               "Sedute trascorse": sedute,
-                               "Importo $ (rischio 1R)": round(rischio_usd / t["rischio"] * t["entrata"], 0),
-                               "Azione": azione})
-            elif t["j"] >= n - 10:
-                chiusi.append({"Strumento": nome, "Ticker": sym,
-                               "Data ingresso": f"{df.time.iloc[t['e']]:%d/%m/%Y}",
-                               "Prezzo ingresso": round(t["entrata"], 2),
-                               "Data uscita": f"{df.time.iloc[t['j']]:%d/%m/%Y}",
-                               "Prezzo uscita": round(t["uscita"], 2), "Motivo": t["motivo"],
-                               "R": round(t["R"], 2)})
-        if pendente:
-            atr, c = float(last.atr20), float(last.close)
-            dist = K_ATR * atr
-            unita = rischio_usd / dist
-            segnali.append({"Strumento": nome, "Ticker": sym, "Classe": cls,
-                            "Data segnale": f"{last.time:%d/%m/%Y}", "RSI(2)": round(float(last.rsi2), 1),
-                            "Entrata indicativa (chiusura)": round(c, 2),
-                            "SL": round(c - dist, 2), "TP": round(c + dist, 2),
-                            "Distanza SL/TP ($)": round(dist, 2), "Distanza %": round(100 * dist / c, 1),
-                            "Importo $ (rischio 1R)": round(unita * c, 0),
-                            "% del capitale": round(100 * unita * c / CAPITALE, 1),
-                            "Azione": "COMPRARE all'apertura USA di domani; impostare SL e TP alle distanze indicate"})
-    S = pd.DataFrame(segnali)
-    if len(S):
-        S = S.sort_values("RSI(2)").reset_index(drop=True)
-    else:
-        S = pd.DataFrame([{"Strumento": "Nessun segnale oggi", "Azione": "nessuna"}])
+    trade, pendenti, scartati = portafoglio(dati, MAX_POSIZIONI)
+    aperte, chiusi = [], []
+    for t in trade:
+        nome = t["nome"]; df = dati[nome]; sym = UNIVERSO[nome][0]; n = len(df); last = df.iloc[-1]
+        if t["j"] is None:
+            sedute = n - t["e"]
+            azione = (f"CHIUDERE domani prima della chiusura USA ({MAX_SEDUTE}a seduta)"
+                      if sedute >= MAX_SEDUTE - 1 else "Mantenere (SL e TP già impostati)")
+            aperte.append({"Strumento": nome, "Ticker": sym, "Data ingresso": f"{df.time.iloc[t['e']]:%d/%m/%Y}",
+                           "Prezzo ingresso": round(t["entrata"], 2), "SL": round(t["sl"], 2),
+                           "TP": round(t["tp"], 2), "Ultima chiusura": round(float(last.close), 2),
+                           "R non realizzato": round((last.close - t["entrata"]) / t["rischio"], 2),
+                           "Sedute trascorse": sedute,
+                           "Importo $ (rischio 1R)": round(rischio_usd / t["rischio"] * t["entrata"], 0),
+                           "Azione": azione})
+        elif t["j"] >= n - 10:
+            chiusi.append({"Strumento": nome, "Ticker": sym, "Data ingresso": f"{df.time.iloc[t['e']]:%d/%m/%Y}",
+                           "Prezzo ingresso": round(t["entrata"], 2), "Data uscita": f"{df.time.iloc[t['j']]:%d/%m/%Y}",
+                           "Prezzo uscita": round(t["uscita"], 2), "Motivo": t["motivo"], "R": round(t["R"], 2)})
+
+    def riga_segnale(p, azione):
+        df = dati[p["nome"]]; last = df.iloc[p["i"]]
+        c, dist = float(last.close), K_ATR * float(last.atr20)
+        imp = rischio_usd / dist * c
+        return {"Strumento": p["nome"], "Ticker": UNIVERSO[p["nome"]][0], "Classe": UNIVERSO[p["nome"]][2],
+                "Data segnale": f"{last.time:%d/%m/%Y}", "RSI(2)": round(p["rsi"], 1),
+                "Entrata indicativa (chiusura)": round(c, 2), "SL": round(c - dist, 2), "TP": round(c + dist, 2),
+                "Distanza SL/TP ($)": round(dist, 2), "Distanza %": round(100 * dist / c, 1),
+                "Importo $ (rischio 1R)": round(imp, 0), "% del capitale": round(100 * imp / CAPITALE, 1),
+                "Azione": azione}
+    segnali = [riga_segnale(p, "COMPRARE all'apertura USA di domani; SL e TP alle distanze indicate")
+               for p in sorted(pendenti, key=lambda x: x["rsi"])]
+    esclusi = [riga_segnale(p, f"NON comprare: già {MAX_POSIZIONI} posizioni (limite)")
+               for p in sorted(scartati, key=lambda x: x["rsi"])]
+    S = pd.DataFrame(segnali + esclusi) if (segnali or esclusi) else \
+        pd.DataFrame([{"Strumento": "Nessun segnale oggi", "Azione": "nessuna"}])
     A = pd.DataFrame(aperte) if aperte else pd.DataFrame([{"Strumento": "Nessuna posizione aperta"}])
     Cz = pd.DataFrame(chiusi) if chiusi else pd.DataFrame([{"Strumento": "Nessun trade chiuso negli ultimi 10 giorni"}])
 
@@ -409,26 +464,28 @@ def run_segnali():
                        "Regole": pd.DataFrame(REGOLE_TESTO, columns=["Voce", "Regola"])})
     log(f"Report: {out}")
 
-    righe = [f"Segnali RSI(2) — chiusura USA del {ultima:%d/%m/%Y}",
-             f"Capitale demo {fmt(CAPITALE, 0)} $ · rischio {RISCHIO_PCT:g}% = {fmt(rischio_usd, 0)} $ per trade",
+    righe = [f"Segnali RSI(2) v{VERSIONE} — chiusura USA del {ultima:%d/%m/%Y}",
+             f"Capitale {fmt(CAPITALE, 0)} $ · rischio {fmt(RISCHIO_PCT, 1)}% = {fmt(rischio_usd, 0)} $ per trade"
+             f" · max {MAX_POSIZIONI} posizioni",
              f"Strumenti analizzati: {len(dati)}/{len(UNIVERSO)}", ""]
     if segnali:
         righe.append(f"NUOVI SEGNALI ({len(segnali)}) — comprare all'apertura USA di domani (15:30):")
-        for k, r in S.iterrows():
+        for k, r in enumerate(segnali):
             righe.append(f"{k + 1}. {r['Ticker']} ({r['Strumento']}): entrata ~{fmt(r['Entrata indicativa (chiusura)'])}"
                          f" · SL {fmt(r['SL'])} · TP {fmt(r['TP'])} · importo ~{fmt(r['Importo $ (rischio 1R)'], 0)} $")
         righe.append("Se il prezzo eseguito è diverso, tenere le stesse distanze di SL e TP (vedi report).")
     else:
-        righe.append("Nessun nuovo segnale oggi.")
-    da_chiudere = [a for a in aperte if a["Azione"].startswith("CHIUDERE")]
+        righe.append("Nessun nuovo segnale da eseguire.")
+    if esclusi:
+        righe.append(f"Esclusi per il limite di {MAX_POSIZIONI} posizioni: " + ", ".join(r["Ticker"] for r in esclusi))
     espo = sum(a["Importo $ (rischio 1R)"] for a in aperte) + sum(x["Importo $ (rischio 1R)"] for x in segnali)
-    righe += ["", f"Posizioni teoriche aperte: {len(aperte)}",
-              f"Esposizione totale (aperte + nuovi segnali): {fmt(espo, 0)} $ = {fmt(100 * espo / CAPITALE, 0)}% del capitale"]
+    righe += ["", f"Posizioni aperte (sistema): {len(aperte)}/{MAX_POSIZIONI}"]
+    for a in aperte:
+        if a["Azione"].startswith("CHIUDERE"):
+            righe.append(f"- {a['Ticker']}: {a['Azione']}")
+    righe.append(f"Esposizione totale (aperte + nuovi): {fmt(espo, 0)} $ = {fmt(100 * espo / CAPITALE, 0)}% del capitale")
     if espo > CAPITALE:
-        righe.append("ATTENZIONE: supera il capitale. Senza leva non si possono aprire tutte: dare precedenza "
-                     "ai segnali con RSI(2) più basso (primi dell'elenco).")
-    for a in da_chiudere:
-        righe.append(f"- {a['Ticker']}: {a['Azione']}")
+        righe.append("ATTENZIONE: supera il capitale. Senza leva aprire solo i primi segnali dell'elenco.")
     righe += ["", "Strategia NON validata: solo conto demo."]
     testo = "\n".join(righe)
     log("\n" + testo)
@@ -478,7 +535,6 @@ def run_storico():
     # posizioni contemporanee e drawdown di portafoglio indicativo
     ev = pd.concat([pd.Series(1, index=T.Ingresso), pd.Series(-1, index=T.Uscita + pd.Timedelta(hours=1))]).sort_index()
     max_cont = int(ev.cumsum().max()) if len(ev) else 0
-    dd_pct = max_dd(T.R.values) * RISCHIO_PCT
 
     perstr = []
     for (nome, sym, cls), s in T.groupby(["Strumento", "Ticker", "Classe"]):
@@ -490,36 +546,67 @@ def run_storico():
     PA = PA.reset_index().rename(columns={"Uscita": "Anno"})
     PM = T.groupby("Motivo").agg(Trade=("R", "size"), **{"R medio": ("R", "mean")}).round(3).reset_index()
 
+    # ---- portafoglio realistico: limite di posizioni, capitale composto
+    tp, _, _ = portafoglio(dati, MAX_POSIZIONI)
+    tp_chiusi = sorted([t for t in tp if t["j"] is not None], key=lambda t: t["uscita_data"])
+    eq = equity_portafoglio(tp_chiusi)
+    anni = (eq.index[-1] - pd.Timestamp(min(t["entrata_data"] for t in tp_chiusi))).days / 365.25
+    cagr = eq.iloc[-1] ** (1 / anni) - 1 if anni > 0 else np.nan
+    dd_port = float((1 - eq / eq.cummax()).max())
+    fine_anno = eq.groupby(eq.index.year).last()
+    rend_anno = pd.concat([pd.Series([1.0], index=[fine_anno.index[0] - 1]), fine_anno]).pct_change().dropna()
+    Rp = [t["R"] for t in tp_chiusi]
+    PORT = pd.DataFrame([
+        ("Regola", f"rischio {RISCHIO_PCT:g}% del capitale per trade, massimo {MAX_POSIZIONI} posizioni aperte, "
+                   "precedenza a RSI(2) più basso, capitale composto"),
+        ("Trade presi", len(tp_chiusi)),
+        ("Segnali totali (senza limite)", len(T)),
+        ("Vincenti %", round(100 * np.mean(np.asarray(Rp) > 0), 1)),
+        ("Expectancy (R/trade)", round(float(np.mean(Rp)), 3)),
+        ("Rendimento medio annuo %", round(100 * cagr, 1)),
+        ("Drawdown massimo %", round(100 * dd_port, 1)),
+        ("Peggior anno %", round(100 * rend_anno.min(), 1)),
+        ("Anni negativi", f"{int((rend_anno < 0).sum())} su {len(rend_anno)}"),
+        ("Max perdite di fila", serie_perdite(Rp)),
+        ("Attenzione", "storico ottimistico (titoli scelti nel 2026); non è una previsione di rendimento"),
+    ], columns=["Voce", "Valore"])
+    PORT_ANNI = pd.DataFrame({"Anno": rend_anno.index, "Rendimento %": (100 * rend_anno.values).round(1)})
+
     tut = RIP.iloc[0]
     come = REGOLE_TESTO + [
         ("", ""),
         ("Come leggere", "Expectancy = guadagno medio per trade in R (1R = rischio del trade = 2 x ATR)."),
+        ("Riepilogo", "qualità del SEGNALE: tutti i segnali, senza limite di posizioni, confrontati con ingressi casuali."),
         ("Ingressi casuali", "stesso numero di trade, comprati in giorni a caso del trend, con le stesse SL/TP/10 sedute. "
                              "Se la strategia non fa chiaramente meglio (t < 2) il segnale RSI(2) non aggiunge valore."),
-        ("Posizioni contemporanee", f"massimo storico: {max_cont}. Con {RISCHIO_PCT:g}% di rischio ciascuna, "
-                                    f"il rischio aperto può arrivare a {max_cont * RISCHIO_PCT:g}% del capitale."),
-        ("Drawdown indicativo", f"{dd_pct:.1f}% del capitale (somma degli R in ordine di uscita x {RISCHIO_PCT:g}%). "
-                                "È una stima ottimistica: non tiene conto delle posizioni aperte insieme."),
+        ("Portafoglio", f"risultato REALISTICO con il limite di {MAX_POSIZIONI} posizioni e il capitale composto."),
+        ("Posizioni contemporanee", f"senza limite il massimo storico sarebbe {max_cont}."),
         ("Bias", "universo scelto nel 2026 (titoli sopravvissuti e cresciuti): i risultati storici sono ottimistici."),
-        ("Perdita totale", "con rischio 1% per trade e SL sempre attivo la perdita totale del capitale richiederebbe "
-                           "decine di perdite consecutive con gap estremi: improbabile ma non impossibile [non stimabile con precisione]."),
+        ("Perdita totale", "con rischio limitato per trade e SL sempre attivo la perdita totale del capitale richiederebbe "
+                           "moltissime perdite con gap estremi: improbabile ma non impossibile [non stimabile con precisione]."),
     ]
     os.makedirs(OUT_DIR, exist_ok=True)
     out = os.path.join(OUT_DIR, f"Storico_RSI2_{adesso:%Y%m%d_%H%M}.xlsx")
     T2 = T.copy()
     T2["Ingresso"] = T2.Ingresso.dt.strftime("%Y-%m-%d"); T2["Uscita"] = T2.Uscita.dt.strftime("%Y-%m-%d")
-    scrivi_excel(out, {"Riepilogo": RIP, "Per anno": PA, "Per strumento": PS, "Per motivo di uscita": PM,
+    scrivi_excel(out, {"Portafoglio": PORT, "Portafoglio per anno": PORT_ANNI, "Riepilogo segnale": RIP,
+                       "Per anno (R)": PA, "Per strumento": PS, "Per motivo di uscita": PM,
                        "Trade": T2, "Dati caricati": caricati,
                        "Regole e limiti": pd.DataFrame(come, columns=["Voce", "Testo"])})
     log(f"Report: {out}")
     log(RIP.to_string(index=False))
+    log(PORT.to_string(index=False))
     testo = (f"Controllo storico RSI(2) v{VERSIONE} — {adesso:%d/%m/%Y}\n"
-             f"Strumenti: {len(dati)}/{len(UNIVERSO)} · Trade: {int(tut['Trade'])}\n"
-             f"Vincenti: {fmt(tut['Vincenti %'], 1)}% · Expectancy: {fmt(tut['Expectancy (R/trade)'], 3)} R\n"
-             f"Ingressi casuali: {fmt(tut['Expectancy ingressi casuali'], 3)} R · t = {fmt(tut['t (strategia vs casuale)'], 2)}\n"
-             f"Ultimo 30%: {fmt(tut['Expectancy ultimo 30% del periodo'], 3)} R\n"
-             f"Max perdite di fila: {int(tut['Max perdite di fila'])} · Posizioni contemporanee max: {max_cont}\n"
-             f"Drawdown indicativo: {fmt(dd_pct, 1)}% (rischio {RISCHIO_PCT:g}%/trade, stima ottimistica)")
+             f"Strumenti: {len(dati)}/{len(UNIVERSO)}\n\n"
+             f"SEGNALE (tutti i {int(tut['Trade'])} trade):\n"
+             f"Expectancy {fmt(tut['Expectancy (R/trade)'], 3)} R · casuali {fmt(tut['Expectancy ingressi casuali'], 3)} R"
+             f" · t = {fmt(tut['t (strategia vs casuale)'], 2)}\n"
+             f"Ultimo 30%: {fmt(tut['Expectancy ultimo 30% del periodo'], 3)} R\n\n"
+             f"PORTAFOGLIO (rischio {fmt(RISCHIO_PCT, 1)}%, max {MAX_POSIZIONI} posizioni):\n"
+             f"Trade presi: {len(tp_chiusi)} · vincenti {fmt(100 * np.mean(np.asarray(Rp) > 0), 1)}%\n"
+             f"Rendimento medio annuo: {fmt(100 * cagr, 1)}% · Drawdown max: {fmt(100 * dd_port, 1)}%\n"
+             f"Peggior anno: {fmt(100 * rend_anno.min(), 1)}% · anni negativi {int((rend_anno < 0).sum())}/{len(rend_anno)}\n"
+             f"Storico ottimistico, non è una previsione.")
     log("\n" + testo)
     telegram(testo, out)
 
@@ -579,7 +666,17 @@ def run_selftest():
     tr, pend = percorri(f, entra)
     pend = pend and not tr
     log(f"Test segnale sull'ultima candela -> da eseguire domani: {'OK' if pend else 'KO'}")
-    if errori or not ok_rsi or not ok_sim or not pend:
+    # limite di portafoglio: 3 strumenti con segnale lo stesso giorno, limite 2 -> presi i 2 RSI più bassi
+    base = indicatori(df.iloc[: SMA_LEN + 300])
+    tre = {}
+    for nome, rsi in (("A", 5.0), ("B", 1.0), ("C", 3.0)):
+        x = base.copy(); x["segnale"] = False; x["rsi2"] = 50.0
+        x.loc[x.index[-1], ["segnale", "rsi2"]] = [True, rsi]
+        tre[nome] = x
+    _, pend3, scart3 = portafoglio(tre, 2)
+    ok_port = sorted(p["nome"] for p in pend3) == ["B", "C"] and [p["nome"] for p in scart3] == ["A"]
+    log(f"Test limite posizioni (presi B, C; escluso A): {'OK' if ok_port else 'KO'}")
+    if errori or not ok_rsi or not ok_sim or not pend or not ok_port:
         raise SystemExit("SELFTEST NON SUPERATO: non usare i segnali, inviare il log.")
     log("SELFTEST SUPERATO")
 
