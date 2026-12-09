@@ -1,3 +1,17 @@
+# Sistema attivo (dal 30/11/2026): Segnali RSI(2) in trend
+
+Strategia semplice per il conto **demo** eToro: ogni sera (lun-ven, dopo la chiusura USA)
+arrivano su Telegram i segnali con entrata, SL, TP e importo, più il report Excel.
+
+- Regole, universo, uso in demo e revisione: **`STRATEGIA_RSI2.md`**
+- Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
+- Avvio manuale: Actions -> *Segnali RSI2* -> Run workflow -> `segnali` oppure `storico`
+
+Il sistema v5 descritto sotto resta nel repository, ma **senza pianificazione automatica**
+(si avvia solo a mano). Documentazione storica:
+
+---
+
 # Trading v5 — backtest e scanner automatici (GitHub Actions)
 
 Pipeline pullback multi-timeframe (D1H4H1 / H4H1M15) con backtest comparativo dei preset
