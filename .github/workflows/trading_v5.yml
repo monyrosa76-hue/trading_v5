@@ -31,6 +31,10 @@
 #  - notifica Telegram a fine run (riuscito o fallito), con il report allegato.
 #    Richiede i secret TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID; senza, lo step viene saltato.
 #
+# MODIFICHE 30/11/2026:
+#  - pianificazione automatica DISATTIVATA (forward test v5 e backtest settimanale/mensile).
+#    Il sistema attivo e' segnali_rsi2.yml. Questo workflow resta avviabile a mano.
+#
 # IMPORTANTE: il blocco "cache" conserva TRADING_V5/cache tra un'esecuzione e l'altra.
 # Senza di esso ogni run riparte dalle sole 5000 candele scaricabili e la storia non cresce.
 name: Trading v5
@@ -60,14 +64,7 @@ on:
         description: "Pubblica il report anche come Release"
         default: true
         type: boolean
-  schedule:
-    # Scanner (lun-ven). Ora italiana: inverno = UTC+1, estate = UTC+2.
-    - cron: "47 6 * * 1-5"   # 06:47 UTC -> 07:47 / 08:47 Roma: chiusa Tokyo, prima dell'apertura Europa
-    - cron: "13 12 * * 1-5"  # 12:13 UTC -> 13:13 / 14:13 Roma: Europa a meta' sessione, prima dell'apertura USA
-    - cron: "23 21 * * 1-5"  # 21:23 UTC -> 22:23 / 23:23 Roma: dopo la chiusura USA
-    # Backtest
-    - cron: "11 5 * * 6"     # sabato 05:11 UTC: backtest settimanale (senza Release)
-    - cron: "0 5 1 * *"      # 1 del mese 05:00 UTC: backtest mensile (con Release)
+  # schedule: DISATTIVATO il 30/11/2026 (sostituito da segnali_rsi2.yml). Ora solo run manuali.
 
 permissions:
   contents: write            # necessario per creare la Release

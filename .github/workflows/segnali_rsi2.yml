@@ -1,0 +1,69 @@
+# .github/workflows/segnali_rsi2.yml
+# Strategia semplice RSI(2) in trend — segnali giornalieri per il conto DEMO eToro.
+# Versione 1.0 · 30/11/2026
+#
+#  - Automatico: lun-ven alle 21:37 UTC (22:37 ora italiana d'inverno, 23:37 d'estate),
+#    dopo la chiusura della borsa USA. Invia su Telegram i segnali e il report Excel.
+#  - Manuale (Actions -> Segnali RSI2 -> Run workflow):
+#      segnali = come il run automatico
+#      storico = controllo delle regole su ~20 anni di storia (report "Storico_RSI2_...")
+#  - Prima di ogni run: selftest (causalità degli indicatori e regole di simulazione).
+#  - Capitale per il calcolo degli importi: variabile CAPITALE (Settings -> Secrets and
+#    variables -> Actions -> scheda Variables). Senza variabile: 100000 $. Idem RISCHIO_PCT (default 1).
+name: Segnali RSI2
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "segnali (di oggi) oppure storico (controllo su ~20 anni)"
+        default: "segnali"
+        type: choice
+        options: [segnali, storico]
+  schedule:
+    - cron: "37 21 * * 1-5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trading-v5            # stesso gruppo del vecchio workflow: mai due run insieme (limite API al minuto)
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      CAPITALE: ${{ vars.CAPITALE }}
+      RISCHIO_PCT: ${{ vars.RISCHIO_PCT }}
+      MODE: ${{ inputs.mode || 'segnali' }}
+      EVENTO: ${{ github.event_name }}
+      OUT_DIR: OUTPUT
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installa dipendenze (versioni fissate)
+        run: pip install --quiet "pandas==2.2.3" "numpy==2.1.3" "openpyxl==3.1.5" "requests==2.32.3"
+
+      - name: Selftest
+        run: python -I segnali_rsi2.py selftest
+
+      - name: Esegui (${{ env.MODE }})
+        run: python -I segnali_rsi2.py "$MODE"
+
+      - name: Carica il report come artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-rsi2-${{ env.MODE }}-${{ github.run_id }}
+          path: OUTPUT/*.xlsx
+          if-no-files-found: warn
+          retention-days: 90
