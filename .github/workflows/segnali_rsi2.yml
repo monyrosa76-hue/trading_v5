@@ -1,15 +1,17 @@
 # .github/workflows/segnali_rsi2.yml
 # Strategia semplice RSI(2) in trend — segnali giornalieri per il conto DEMO eToro.
-# Versione 1.0 · 30/11/2026
+# Versione 1.2 · 10/12/2026
 #
-#  - Automatico: lun-ven alle 21:37 UTC (22:37 ora italiana d'inverno, 23:37 d'estate),
-#    dopo la chiusura della borsa USA. Invia su Telegram i segnali e il report Excel.
+#  - Automatico: 4 tentativi a notte dopo la chiusura USA, perche' GitHub ritarda o salta i run
+#    pianificati (osservato fino a 7 ore di ritardo). Il messaggio parte UNA sola volta per giornata
+#    di borsa: lo script ricorda l'ultima chiusura inviata (file stato/ultimo_invio.txt nella cache).
+#    Orari UTC -> Roma (inverno): 21:37 -> 22:37 · 23:07 -> 00:07 · 01:17 -> 02:17 · 03:17 -> 04:17
 #  - Manuale (Actions -> Segnali RSI2 -> Run workflow):
-#      segnali = come il run automatico
+#      segnali = come il run automatico (invia sempre)
 #      storico = controllo delle regole su ~20 anni di storia (report "Storico_RSI2_...")
-#  - Prima di ogni run: selftest (causalità degli indicatori e regole di simulazione).
-#  - Capitale per il calcolo degli importi: variabile CAPITALE (Settings -> Secrets and
-#    variables -> Actions -> scheda Variables). Senza variabile: 100000 $. Idem RISCHIO_PCT (default 1).
+#  - Prima di ogni run: selftest (causalita' degli indicatori e regole di simulazione).
+#  - Variabili (Settings -> Secrets and variables -> Actions -> Variables): CAPITALE (default 100000),
+#    RISCHIO_PCT (default 0.5), MAX_POSIZIONI (default 12).
 name: Segnali RSI2
 
 on:
@@ -22,12 +24,16 @@ on:
         options: [segnali, storico]
   schedule:
     - cron: "37 21 * * 1-5"
+    - cron: "7 23 * * 1-5"
+    - cron: "17 1 * * 2-6"
+    - cron: "17 3 * * 2-6"
 
 permissions:
   contents: read
+  actions: write               # necessario per salvare la cache dello stato
 
 concurrency:
-  group: trading-v5            # stesso gruppo del vecchio workflow: mai due run insieme (limite API al minuto)
+  group: trading-v5            # mai due run insieme (limite API al minuto)
   cancel-in-progress: false
 
 jobs:
@@ -40,11 +46,24 @@ jobs:
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       CAPITALE: ${{ vars.CAPITALE }}
       RISCHIO_PCT: ${{ vars.RISCHIO_PCT }}
+      MAX_POSIZIONI: ${{ vars.MAX_POSIZIONI }}
       MODE: ${{ inputs.mode || 'segnali' }}
       EVENTO: ${{ github.event_name }}
       OUT_DIR: OUTPUT
+      STATO_FILE: stato/ultimo_invio.txt
     steps:
       - uses: actions/checkout@v4
+
+      - name: Recupera lo stato (ultima chiusura inviata)
+        uses: actions/cache/restore@v4
+        with:
+          path: stato
+          key: segnali-rsi2-stato-${{ github.run_id }}
+          restore-keys: |
+            segnali-rsi2-stato-
+
+      - name: Stato attuale
+        run: cat stato/ultimo_invio.txt 2>/dev/null || echo "nessuno stato salvato"
 
       - uses: actions/setup-python@v5
         with:
@@ -59,11 +78,18 @@ jobs:
       - name: Esegui (${{ env.MODE }})
         run: python -I segnali_rsi2.py "$MODE"
 
+      - name: Salva lo stato
+        if: success() && hashFiles('stato/ultimo_invio.txt') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: stato
+          key: segnali-rsi2-stato-${{ github.run_id }}
+
       - name: Carica il report come artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: report-rsi2-${{ env.MODE }}-${{ github.run_id }}
           path: OUTPUT/*.xlsx
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 90
