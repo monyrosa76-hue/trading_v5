@@ -1,6 +1,6 @@
 # Strategia RSI(2) in trend — sistema semplice per il conto demo
 
-Versione 1.1 · 09/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
+Versione 1.2 · 10/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
 Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 
 > **Strategia NON validata.** Serve per il test sul conto **demo** eToro. Il demo è la verifica.
@@ -33,7 +33,10 @@ Capitale, rischio e limite si cambiano con le variabili GitHub `CAPITALE`, `RISC
   La Germania resta coperta da EWG.
 - Disponibilità sul piano free di Twelvedata per i titoli e gli ETF nuovi: [DA VERIFICARE al primo run, foglio "Dati caricati"].
 
-## 3. Cosa arriva su Telegram ogni sera (lun–ven, ~22:40)
+## 3. Cosa arriva su Telegram ogni sera (lun–ven, di solito ~22:40)
+
+GitHub può ritardare o saltare i run pianificati: il workflow fa 4 tentativi a notte (22:37, 00:07, 02:17, 04:17 ora italiana d'inverno) e il messaggio parte **una sola volta** per giornata di borsa. Se arriva dopo l'apertura USA del giorno dopo, porta l'avviso **IN RITARDO**: se il prezzo è lontano dall'entrata indicata, il segnale si salta.
+
 
 1. **Nuovi segnali**: ticker, entrata indicativa, SL, TP, importo. Sono in ordine di RSI(2), dal più basso.
 2. **Posizioni aperte (sistema)**: quelle che il sistema terrebbe aperte (massimo 12), con l'azione da fare
@@ -76,4 +79,5 @@ Capitale, rischio e limite si cambiano con le variabili GitHub `CAPITALE`, `RISC
 | Versione | Data | Modifica |
 |---|---|---|
 | 1.0 | 30/11/2026 | Prima versione. Sostituisce la pianificazione del forward test v5 (workflow `trading_v5.yml` ora solo manuale). |
+| 1.2 | 10/12/2026 | Solo esecuzione: 4 tentativi pianificati a notte con invio unico (il run delle 21:37 UTC del 09/12 non era partito), avviso "IN RITARDO", "oggi/domani" corretti nel messaggio. Regole di trading invariate. |
 | 1.1 | 09/12/2026 | Rischio 0,5% (era 1%) e massimo 12 posizioni insieme, precedenza a RSI(2) più basso. Motivo: controllo storico v1.0 del 09/12 con 34 posizioni contemporanee e drawdown 63,6 R senza limite. Simulazione con il limite: ≈ 7%/anno, drawdown ≈ 21% (storico ottimistico). Vantaggio sugli ingressi casuali al limite (t = 1,93). Il report "storico" ora include il foglio Portafoglio. |

@@ -2,6 +2,7 @@
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
 # Versione 1.1 · 09/12/2026 · Progetto Roadmap Trading
 #   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
+#   1.2: un solo invio per giornata di borsa (STATO_FILE), avviso di messaggio in ritardo, 'oggi'/'domani' corretti
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -34,7 +35,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.1"
+VERSIONE = "1.2"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -409,13 +410,17 @@ def run_segnali():
     if not dati:
         raise SystemExit("Nessuno strumento caricato: controlla il foglio 'Dati caricati' e la API key.")
     ultima = max(df.time.iloc[-1] for df in dati.values()).date()
-    oggi_ny = datetime.now(NY).date()
-    if os.environ.get("EVENTO") == "schedule" and ultima != oggi_ny:
-        testo = (f"Segnali RSI(2) — {adesso:%d/%m/%Y}\nNessuna candela nuova oggi "
-                 f"(ultima: {ultima:%d/%m/%Y}): borsa USA chiusa? Nessuna azione da fare.")
-        telegram(testo)
-        log(testo)
-        return
+    stato = os.environ.get("STATO_FILE", "")
+    if os.environ.get("EVENTO") == "schedule" and stato and os.path.exists(stato):
+        with open(stato, encoding="utf-8") as f:
+            if f.read().strip() == f"{ultima:%Y-%m-%d}":
+                log(f"Segnali della chiusura del {ultima:%d/%m/%Y} già inviati: nessun nuovo invio.")
+                return
+    ora_ny = datetime.now(NY)
+    dopo_chiusura = ora_ny.date() > ultima            # il run è partito dopo la mezzanotte USA
+    weekend = ora_ny.weekday() >= 5
+    in_ritardo = dopo_chiusura and not weekend and ora_ny.hour * 60 + ora_ny.minute >= 9 * 60 + 30
+    quando = "del prossimo giorno di borsa" if weekend else ("di oggi" if dopo_chiusura else "di domani")
 
     rischio_usd = CAPITALE * RISCHIO_PCT / 100
     trade, pendenti, scartati = portafoglio(dati, MAX_POSIZIONI)
@@ -448,7 +453,7 @@ def run_segnali():
                 "Distanza SL/TP ($)": round(dist, 2), "Distanza %": round(100 * dist / c, 1),
                 "Importo $ (rischio 1R)": round(imp, 0), "% del capitale": round(100 * imp / CAPITALE, 1),
                 "Azione": azione}
-    segnali = [riga_segnale(p, "COMPRARE all'apertura USA di domani; SL e TP alle distanze indicate")
+    segnali = [riga_segnale(p, f"COMPRARE all'apertura USA {quando}; SL e TP alle distanze indicate")
                for p in sorted(pendenti, key=lambda x: x["rsi"])]
     esclusi = [riga_segnale(p, f"NON comprare: già {MAX_POSIZIONI} posizioni (limite)")
                for p in sorted(scartati, key=lambda x: x["rsi"])]
@@ -468,8 +473,11 @@ def run_segnali():
              f"Capitale {fmt(CAPITALE, 0)} $ · rischio {fmt(RISCHIO_PCT, 1)}% = {fmt(rischio_usd, 0)} $ per trade"
              f" · max {MAX_POSIZIONI} posizioni",
              f"Strumenti analizzati: {len(dati)}/{len(UNIVERSO)}", ""]
+    if in_ritardo:
+        righe += ["ATTENZIONE: messaggio IN RITARDO, l'apertura USA di oggi è già passata. "
+                  "Il prezzo attuale può essere lontano dall'entrata indicata: se lo è, saltare il segnale.", ""]
     if segnali:
-        righe.append(f"NUOVI SEGNALI ({len(segnali)}) — comprare all'apertura USA di domani (15:30):")
+        righe.append(f"NUOVI SEGNALI ({len(segnali)}) — comprare all'apertura USA {quando} (15:30):")
         for k, r in enumerate(segnali):
             righe.append(f"{k + 1}. {r['Ticker']} ({r['Strumento']}): entrata ~{fmt(r['Entrata indicativa (chiusura)'])}"
                          f" · SL {fmt(r['SL'])} · TP {fmt(r['TP'])} · importo ~{fmt(r['Importo $ (rischio 1R)'], 0)} $")
@@ -490,6 +498,10 @@ def run_segnali():
     testo = "\n".join(righe)
     log("\n" + testo)
     telegram(testo, out)
+    if stato:
+        os.makedirs(os.path.dirname(stato) or ".", exist_ok=True)
+        with open(stato, "w", encoding="utf-8") as f:
+            f.write(f"{ultima:%Y-%m-%d}")
 
 
 def run_storico():
