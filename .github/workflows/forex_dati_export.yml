@@ -1,0 +1,76 @@
+# .github/workflows/forex_dati_export.yml
+# Esporta le candele salvate nella cache di "Trading v5" (CSV H4/H1/M15/D1) in un
+# artifact scaricabile, con un manifest (righe, prima/ultima data, ordine, SHA256).
+#
+# Scopo: mettere al sicuro lo storico prima che GitHub elimini la cache (~16/12/2026).
+# Non modifica trading_v5.py, segnali_rsi2.py né i loro workflow.
+# Non usa API key, non chiama Twelvedata, non scrive nel repository.
+# Solo avvio manuale. Il ripristino della cache aggiorna anche la sua data di ultimo accesso.
+name: Forex dati export
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forex-dati-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Solo ripristino (nessun salvataggio): la chiave e' fittizia, restore-keys
+      # recupera la cache piu' recente di Trading v5.
+      - name: Ripristina cache candele (sola lettura)
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: TRADING_V5/cache
+          key: forex-export-nessuna-${{ github.run_id }}
+          restore-keys: |
+            trading-v5-cache-
+
+      - name: Prepara export e manifest
+        run: |
+          set -u
+          shopt -s nullglob
+          files=(TRADING_V5/cache/*.csv)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::Cache non ripristinata o vuota: nessun CSV trovato (cache gia' scaduta?)."
+            echo "### ERRORE: nessun CSV in cache" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          mkdir -p forex_export
+          cp "${files[@]}" forex_export/
+          echo "file,righe,prima_candela,ultima_candela,tempi_crescenti,sha256" > forex_export/manifest.csv
+          {
+            echo "### Export cache Trading v5"
+            echo ""
+            echo "| file | righe | prima | ultima | ordine | sha256 (12) |"
+            echo "|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in forex_export/*.csv; do
+            b=$(basename "$f")
+            [ "$b" = "manifest.csv" ] && continue
+            righe=$(( $(wc -l < "$f") - 1 ))
+            prima=$(sed -n 2p "$f" | cut -d, -f1)
+            ultima=$(tail -n 1 "$f" | cut -d, -f1)
+            ordine=$(awk -F, 'NR>1 { if (NR>2 && $1 <= prev) bad++; prev=$1 } END { print (bad ? "NO(" bad ")" : "SI") }' "$f")
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            echo "$b,$righe,$prima,$ultima,$ordine,$sha" >> forex_export/manifest.csv
+            echo "| $b | $righe | $prima | $ultima | $ordine | ${sha:0:12} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "File esportati: ${#files[@]}"
+          cat forex_export/manifest.csv
+
+      - name: Carica artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: forex-cache-export-${{ github.run_id }}
+          path: forex_export/
+          if-no-files-found: error
+          retention-days: 14
