@@ -1,6 +1,6 @@
 # Strategia RSI(2) in trend — sistema semplice per il conto demo
 
-Versione 1.2 · 10/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
+Versione 1.3 · 17/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
 Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 
 > **Strategia NON validata.** Serve per il test sul conto **demo** eToro. Il demo è la verifica.
@@ -17,11 +17,14 @@ Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 | 4 | **Ordini**: SL = entrata − 2 × ATR(20) · TP = entrata + 2 × ATR(20) (rapporto 1:1) |
 | 5 | **Tempo**: se dopo 10 sedute non è uscita, si chiude alla chiusura della 10ª seduta |
 | 6 | Una sola posizione per strumento, solo acquisti |
-| 7 | **Al massimo 12 posizioni aperte insieme**: se i segnali sono di più, si prendono quelli con RSI(2) più basso |
+| 7 | **Nessun limite di posizioni** (v1.3). Tetto unico: posizioni RSI(2) al massimo **75% del valore del conto**, il resto è riserva. Segnali in ordine di RSI(2), dal più basso |
 
-**Importo**: rischio 0,5% del capitale per trade = (capitale × 0,5%) / distanza SL × prezzo.
-Esempio: capitale 62.000 $ → rischio 310 $; prezzo 100 $, ATR 3 $ → distanza SL 6 $ → 310/6 = 51 azioni ≈ 5.200 $.
-Capitale, rischio e limite si cambiano con le variabili GitHub `CAPITALE`, `RISCHIO_PCT`, `MAX_POSIZIONI`.
+**Importo (v1.3)**: **fisso 1.000 $** per operazione (variabile GitHub `IMPORTO_FISSO`; tetto `TETTO_PCT`).
+SL e TP restano a 2 × ATR(20): il messaggio li dà come prezzo e come importo in $ per eToro.
+Esempio: prezzo 100 $, ATR 3 $ → distanza 6 $ → 10 azioni, SL 94 $, TP 106 $, SL/TP su eToro ±60 $.
+Perché non 100 $: la commissione osservata sul demo è 1 $ a posizione; con 100 $ costerebbe circa 0,44 R a operazione
+e nasconderebbe il risultato della strategia. I risultati si valutano **in R**.
+La modalità **storico** simula ancora la regola v1.2 (rischio 0,5%, massimo 12 posizioni).
 
 ## 2. Universo (46 strumenti)
 
@@ -35,17 +38,22 @@ Capitale, rischio e limite si cambiano con le variabili GitHub `CAPITALE`, `RISC
 
 ## 3. Cosa arriva su Telegram ogni sera (lun–ven, di solito ~22:40)
 
-GitHub può ritardare o saltare i run pianificati: il workflow fa 4 tentativi a notte (22:37, 00:07, 02:17, 04:17 ora italiana d'inverno) e il messaggio parte **una sola volta** per giornata di borsa. Se arriva dopo l'apertura USA del giorno dopo, porta l'avviso **IN RITARDO**: se il prezzo è lontano dall'entrata indicata, il segnale si salta.
+GitHub può ritardare o saltare i run pianificati: il workflow fa 4 tentativi a notte (22:37, 00:07, 02:17, 04:17 ora italiana d'inverno) e il messaggio parte **una sola volta** per giornata di borsa. Se arriva dopo l'apertura USA del giorno dopo, porta l'avviso **IN RITARDO**.
 
+Dalla v1.3, prima di scrivere il messaggio il sistema **legge il conto demo eToro** (solo lettura):
 
-1. **Nuovi segnali**: ticker, entrata indicativa, SL, TP, importo. Sono in ordine di RSI(2), dal più basso.
-2. **Posizioni aperte (sistema)**: quelle che il sistema terrebbe aperte (massimo 12), con l'azione da fare
-   (per esempio "CHIUDERE domani" alla 10ª seduta). Se nel demo salti un segnale, il conteggio del sistema
-   non lo sa: tieni come riferimento il numero delle **tue** posizioni aperte.
-   I segnali esclusi per il limite sono elencati a parte: non vanno comprati.
-3. **Esposizione totale**: se supera il capitale, non si possono aprire tutte senza leva.
-   In quel caso hanno precedenza i segnali più in alto nell'elenco.
-4. **Report Excel** allegato, con i fogli: Segnali operativi, Posizioni aperte, Chiusi ultimi 10 gg, Dati caricati, Regole.
+1. **Nuovi segnali**, dal RSI(2) più basso: per ognuno **APRI** (1.000 $, quantità, SL, TP, SL/TP in $ per eToro, simbolo `.RTH`)
+   oppure **SALTA** con il motivo: posizione già aperta · tetto del 75% raggiunto · liquidità insufficiente.
+   Ogni strumento con segnale alla chiusura di oggi è proposto: decide il conto reale, non il portafoglio teorico.
+2. **Avviso prezzo**: se la chiusura eToro (`.RTH`) differisce da Twelvedata più dello 0,5%, controllare prima di comprare.
+3. **Conto demo**: valore stimato (importi investiti + liquidità, senza P/L), liquidità, quota RSI(2) e tetto.
+4. **Posizioni RSI(2) aperte** (strumento dell'universo, acquisto senza leva, aperta dal 09/12/2026): seduta x/10, R attuale,
+   azione (Mantenere / **CHIUDERE domani** alla 10ª seduta) e avviso se mancano SL o TP.
+5. **Altre posizioni**: solo il numero, nessuna istruzione.
+6. **Report Excel**: segnali, posizioni e chiusi *teorici*, dati caricati, regole. Il report **non contiene dati del conto**
+   (è un artifact del repository pubblico); i dati del conto sono solo nel messaggio Telegram.
+
+Se il conto non si legge, il messaggio lo dice e propone tutti i segnali come APRI: controllare a mano.
 
 ## 4. Come operare in demo
 
@@ -78,6 +86,7 @@ GitHub può ritardare o saltare i run pianificati: il workflow fa 4 tentativi a 
 
 | Versione | Data | Modifica |
 |---|---|---|
+| 1.3 | 17/12/2026 | Importo fisso 1.000 $, nessun limite di posizioni, tetto 75% del conto. Lettura del conto demo eToro prima del messaggio (APRI / SALTA / CHIUDERE), controllo della chiusura con eToro `.RTH` (soglia 0,5%). Segnali proposti in base al conto reale. Dati del conto solo su Telegram. Regole di ingresso e uscita invariate. |
 | 1.0 | 30/11/2026 | Prima versione. Sostituisce la pianificazione del forward test v5 (workflow `trading_v5.yml` ora solo manuale). |
 | 1.2 | 10/12/2026 | Solo esecuzione: 4 tentativi pianificati a notte con invio unico (il run delle 21:37 UTC del 09/12 non era partito), avviso "IN RITARDO", "oggi/domani" corretti nel messaggio. Regole di trading invariate. |
 | 1.1 | 09/12/2026 | Rischio 0,5% (era 1%) e massimo 12 posizioni insieme, precedenza a RSI(2) più basso. Motivo: controllo storico v1.0 del 09/12 con 34 posizioni contemporanee e drawdown 63,6 R senza limite. Simulazione con il limite: ≈ 7%/anno, drawdown ≈ 21% (storico ottimistico). Vantaggio sugli ingressi casuali al limite (t = 1,93). Il report "storico" ora include il foglio Portafoglio. |
