@@ -1,6 +1,6 @@
 # Strategia RSI(2) in trend — sistema semplice per il conto demo
 
-Versione 1.4 · 17/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
+Versione 1.5 · 17/12/2026 (avviata il 30/11/2026) · Progetto Roadmap Trading
 Script: `segnali_rsi2.py` · Workflow: `.github/workflows/segnali_rsi2.yml`
 
 > **Strategia NON validata.** Serve per il test sul conto **demo** eToro. Il demo è la verifica.
@@ -86,6 +86,7 @@ Se il conto non si legge, il messaggio lo dice e propone tutti i segnali come AP
 
 | Versione | Data | Modifica |
 |---|---|---|
+| 1.5 | 17/12/2026 | Riga fissa nel messaggio serale con le frequenze storiche complessive: TP 40%, SL 32%, uscita a tempo 28%, chiusi in guadagno 55%, +0,08 R (ultimi anni +0,05 R), da 6.477 segnali. Esito dello storico v1.4: **le fasce di RSI(2) non differiscono** (TP 41,5 / 40,7 / 40,3%), quindi nessun dato per fascia. Vantaggio sugli ingressi casuali t = 2,74 (era 1,93 il 09/12: misura fragile). Regole invariate. |
 | 1.4 | 17/12/2026 | Solo modalità storico: per ogni trade RSI(2) al segnale e fascia; nuovo foglio "Frequenza TP per fascia" (TP %, SL %, uscita a tempo %, vincenti %, R medio, casi, per classe), con controllo di stabilità primo 70% / ultimo 30%. **Fasce fissate prima di vedere i dati: RSI < 2, 2–5, 5–10.** Serve a mostrare nel messaggio una frequenza storica per gruppo di segnali, mai una previsione sul singolo titolo. Segnali e regole invariati. |
 | 1.3 | 17/12/2026 | Importo fisso 1.000 $, nessun limite di posizioni, tetto 75% del conto. Lettura del conto demo eToro prima del messaggio (APRI / SALTA / CHIUDERE), controllo della chiusura con eToro `.RTH` (soglia 0,5%). Segnali proposti in base al conto reale. Dati del conto solo su Telegram. Regole di ingresso e uscita invariate. |
 | 1.0 | 30/11/2026 | Prima versione. Sostituisce la pianificazione del forward test v5 (workflow `trading_v5.yml` ora solo manuale). |

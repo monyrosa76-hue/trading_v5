@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
-# Versione 1.4 · 17/12/2026 · Progetto Roadmap Trading
+# Versione 1.5 · 17/12/2026 · Progetto Roadmap Trading
 #   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
 #   1.2: un solo invio per giornata di borsa (STATO_FILE), avviso di messaggio in ritardo, 'oggi'/'domani' corretti
 #   1.3: (solo modalità segnali) importo FISSO per operazione (IMPORTO_FISSO, default 1000 $), nessun limite
@@ -12,6 +12,8 @@
 #        né nel report Excel (il repository è pubblico). La modalità storico resta quella della v1.2.
 #   1.4: (solo modalità storico) RSI(2) al segnale e fascia per ogni trade; foglio "Frequenza TP per fascia"
 #        (fasce fissate prima di guardare i dati: <2, 2-5, 5-10; primo 70% contro ultimo 30%). Segnali invariati.
+#   1.5: nel messaggio dei segnali una riga fissa con le frequenze storiche complessive (STORICO_RIGA).
+#        Le fasce di RSI(2) non hanno mostrato differenze (storico del 17/12/2026): nessun dato per fascia.
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -44,7 +46,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.4"
+VERSIONE = "1.5"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -68,6 +70,11 @@ TETTO_PCT = float(os.environ.get("TETTO_PCT", "") or 75)
 INIZIO_DEMO = os.environ.get("INIZIO_DEMO", "") or "2026-12-09"  # posizioni aperte da qui = candidate RSI(2)
 SOGLIA_SCARTO_PCT = 0.50                                          # chiusura Twelvedata vs eToro (approvata 16/12)
 ETORO_BASE = "https://public-api.etoro.com"
+# v1.5: frequenze storiche complessive (run "storico" del 17/12/2026, Storico_RSI2_20261217_1551.xlsx).
+# Da aggiornare a mano dopo un nuovo run storico. Non è una previsione sul singolo segnale.
+STORICO_RIGA = ("Storico della strategia (6.477 segnali, 2007-2026): TP raggiunto 40%, SL 32%, "
+                "uscita a tempo 28% · chiusi in guadagno 55% · media +0,08 R (ultimi anni +0,05 R). "
+                "Storico ottimistico, non è una previsione sul singolo segnale.")
 TABELLA_SIMBOLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tabella_simboli.csv")
 
 # ---- universo: nome -> (simbolo, borsa o None, classe)
@@ -772,7 +779,7 @@ def run_segnali():
         testa += ["ATTENZIONE: messaggio IN RITARDO, l'apertura USA di oggi è già passata. "
                   "Il prezzo attuale può essere lontano dall'entrata indicata: se lo è, saltare il segnale.", ""]
     testo = "\n".join(testa + testo_conto(piano, quando, conto_ok, motivo_conto)
-                      + ["", "Strategia NON validata: solo conto demo."])
+                      + ["", STORICO_RIGA, "Strategia NON validata: solo conto demo."])
     # log pubblico: nessun importo né posizione del conto
     log("\n".join(testa))
     log(f"Segnali: {len(segnali)} ({', '.join(s['ticker'] for s in segnali) or 'nessuno'})")
@@ -990,6 +997,7 @@ def run_selftest():
     ok_fq = (fascia_rsi(1.99) == "RSI < 2" and fascia_rsi(2.0) == "RSI 2-5" and fascia_rsi(9.99) == "RSI 5-10"
              and int(g["Casi"]) == 3 and abs(g["TP %"] - 66.7) < 0.05 and abs(g["Vincenti %"] - 66.7) < 0.05
              and int(F[(F.Classe == "Tutte") & (F["Fascia RSI"] == "Tutte le fasce")].iloc[0]["Casi"]) == 6)
+    ok_fq = ok_fq and "6.477" in STORICO_RIGA and "non è una previsione" in STORICO_RIGA
     log(f"Test fasce RSI e frequenze TP: {'OK' if ok_fq else 'KO'}")
 
     # v1.3: logica del conto su un conto finto (nessuna chiamata API)
