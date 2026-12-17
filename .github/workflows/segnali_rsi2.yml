@@ -1,6 +1,6 @@
 # .github/workflows/segnali_rsi2.yml
 # Strategia semplice RSI(2) in trend — segnali giornalieri per il conto DEMO eToro.
-# Versione 1.2 · 10/12/2026
+# Versione 1.3 · 17/12/2026 (legge il conto demo eToro in sola lettura: secret ETORO_API_KEY, ETORO_USER_KEY)
 #
 #  - Automatico: 4 tentativi a notte dopo la chiusura USA, perche' GitHub ritarda o salta i run
 #    pianificati (osservato fino a 7 ore di ritardo). Il messaggio parte UNA sola volta per giornata
@@ -10,8 +10,9 @@
 #      segnali = come il run automatico (invia sempre)
 #      storico = controllo delle regole su ~20 anni di storia (report "Storico_RSI2_...")
 #  - Prima di ogni run: selftest (causalita' degli indicatori e regole di simulazione).
-#  - Variabili (Settings -> Secrets and variables -> Actions -> Variables): CAPITALE (default 100000),
-#    RISCHIO_PCT (default 0.5), MAX_POSIZIONI (default 12).
+#  - Variabili (Settings -> Secrets and variables -> Actions -> Variables), tutte facoltative:
+#    IMPORTO_FISSO (default 1000), TETTO_PCT (default 75) per i segnali;
+#    CAPITALE, RISCHIO_PCT, MAX_POSIZIONI solo per la modalita' storico.
 name: Segnali RSI2
 
 on:
@@ -44,6 +45,10 @@ jobs:
       TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ETORO_API_KEY: ${{ secrets.ETORO_API_KEY }}
+      ETORO_USER_KEY: ${{ secrets.ETORO_USER_KEY }}
+      IMPORTO_FISSO: ${{ vars.IMPORTO_FISSO }}
+      TETTO_PCT: ${{ vars.TETTO_PCT }}
       CAPITALE: ${{ vars.CAPITALE }}
       RISCHIO_PCT: ${{ vars.RISCHIO_PCT }}
       MAX_POSIZIONI: ${{ vars.MAX_POSIZIONI }}
