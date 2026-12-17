@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
-# Versione 1.1 · 09/12/2026 · Progetto Roadmap Trading
+# Versione 1.3 · 17/12/2026 · Progetto Roadmap Trading
 #   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
 #   1.2: un solo invio per giornata di borsa (STATO_FILE), avviso di messaggio in ritardo, 'oggi'/'domani' corretti
+#   1.3: (solo modalità segnali) importo FISSO per operazione (IMPORTO_FISSO, default 1000 $), nessun limite
+#        di posizioni, tetto unico: posizioni RSI(2) <= TETTO_PCT (75%) del valore del conto.
+#        Prima del messaggio legge il conto DEMO eToro (solo lettura, chiavi ETORO_API_KEY/ETORO_USER_KEY):
+#        APRI / SALTA (già aperta, tetto, liquidità) per ogni segnale, CHIUDERE alla 10a seduta per le
+#        posizioni RSI(2) aperte, elenco a parte delle altre posizioni. Controllo della chiusura con eToro
+#        (.RTH): avviso se lo scarto supera SOGLIA_SCARTO_PCT. Dati del conto SOLO su Telegram: mai nel log
+#        né nel report Excel (il repository è pubblico). La modalità storico resta quella della v1.2.
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -35,7 +42,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.2"
+VERSIONE = "1.3"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -52,6 +59,14 @@ OUT_DIR = os.environ.get("OUT_DIR", "") or "OUTPUT"
 API_KEY = (os.environ.get("TWELVEDATA_API_KEY") or "").strip()
 URL = "https://api.twelvedata.com/time_series"
 PAUSA_API = 8.0      # piano free: 8 chiamate al minuto
+
+# ---- v1.3: importo fisso e conto demo eToro (solo modalità segnali)
+IMPORTO_FISSO = float(os.environ.get("IMPORTO_FISSO", "") or 1000)
+TETTO_PCT = float(os.environ.get("TETTO_PCT", "") or 75)
+INIZIO_DEMO = os.environ.get("INIZIO_DEMO", "") or "2026-12-09"  # posizioni aperte da qui = candidate RSI(2)
+SOGLIA_SCARTO_PCT = 0.50                                          # chiusura Twelvedata vs eToro (approvata 16/12)
+ETORO_BASE = "https://public-api.etoro.com"
+TABELLA_SIMBOLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tabella_simboli.csv")
 
 # ---- universo: nome -> (simbolo, borsa o None, classe)
 #      borsa None = si chiede il titolo quotato negli Stati Uniti (parametro country)
@@ -372,12 +387,214 @@ REGOLE_TESTO = [
                   "Se il prezzo eseguito è diverso dalla chiusura, mantenere le stesse DISTANZE in $"),
     ("5. Tempo", f"se dopo {MAX_SEDUTE} sedute non è uscita, chiudere alla chiusura della {MAX_SEDUTE}a seduta"),
     ("6. Posizioni", "una sola per strumento; solo acquisti"),
-    ("7. Limite", f"al massimo {MAX_POSIZIONI} posizioni aperte insieme; se i segnali sono di più, "
-                  "si prendono quelli con RSI(2) più basso"),
-    ("Importo", f"rischio {RISCHIO_PCT:g}% di {fmt(CAPITALE, 0)} $ = (capitale x rischio) / distanza SL x prezzo"),
+    ("7. Limite", f"nessun limite di posizioni; tetto unico: posizioni RSI(2) al massimo {TETTO_PCT:g}% del valore "
+                  "del conto demo (il resto è riserva). Segnali in ordine di RSI(2), dal più basso"),
+    ("Importo", f"fisso {fmt(IMPORTO_FISSO, 0)} $ per operazione (v1.3). Risultati valutati in R"),
+    ("Storico", f"la modalità storico simula ancora la regola v1.2: rischio {RISCHIO_PCT:g}% e massimo "
+                f"{MAX_POSIZIONI} posizioni"),
     ("Costi", f"spread stimato {SPREAD_PCT:g}% [DA VERIFICARE su eToro]; overnight fee non inclusa"),
     ("Limiti", "simulazione su prezzi giornalieri: slippage, gap e costi reali possono peggiorare i risultati"),
 ]
+
+
+# =============================================================================
+# CONTO DEMO eTORO (v1.3) — solo lettura. Nessun dato del conto nel log o nel report Excel.
+# =============================================================================
+def leggi_tabella(percorso=TABELLA_SIMBOLI):
+    """ticker dei segnali -> riga di tabella_simboli.csv (instrument_id, simbolo_etoro, instrument_id_rth...)."""
+    import csv
+    with open(percorso, encoding="utf-8") as f:
+        return {r["ticker_segnali"]: r for r in csv.DictReader(f)}
+
+
+def id_per_ticker(riga):
+    """Tutti i codici eToro dello strumento (normale e .RTH)."""
+    return {int(x) for x in (riga.get("instrument_id"), riga.get("instrument_id_rth")) if x}
+
+
+def simbolo_operativo(riga):
+    """Simbolo da usare su eToro: .RTH se esiste (orario regolare, coincide con Twelvedata), altrimenti normale."""
+    if riga.get("instrument_id_rth"):
+        return riga["simbolo_rth"], int(riga["instrument_id_rth"])
+    return riga["simbolo_etoro"], int(riga["instrument_id"])
+
+
+def etoro_get(path):
+    """GET all'API pubblica eToro con le chiavi demo in sola lettura. Ritorna (json, None) o (None, motivo).
+    Non stampa mai chiavi, intestazioni o corpo della risposta."""
+    api = (os.environ.get("ETORO_API_KEY") or "").strip()
+    user = (os.environ.get("ETORO_USER_KEY") or "").strip()
+    if not api or not user:
+        return None, "chiavi eToro mancanti"
+    import uuid
+    try:
+        r = requests.get(ETORO_BASE + path, headers={"x-api-key": api, "x-user-key": user,
+                                                     "x-request-id": str(uuid.uuid4())}, timeout=30)
+    except requests.RequestException as e:
+        return None, "rete: " + type(e).__name__
+    if r.status_code != 200:
+        return None, f"codice {r.status_code}"
+    try:
+        return r.json(), None
+    except ValueError:
+        return None, "risposta non leggibile"
+
+
+def leggi_conto():
+    """Ritorna ({'credit': float, 'positions': [...]}, None) oppure (None, motivo)."""
+    j, err = etoro_get("/api/v1/trading/info/demo/portfolio")
+    if err:
+        return None, err
+    try:
+        cp = j["clientPortfolio"]
+        return {"credit": float(cp.get("credit") or 0.0), "positions": list(cp.get("positions") or []),
+                "ordini": len(cp.get("ordersForOpen") or []) + len(cp.get("orders") or [])}, None
+    except (KeyError, TypeError, ValueError):
+        return None, "formato inatteso"
+
+
+def chiusura_etoro(instrument_id, data):
+    """Chiusura giornaliera eToro dello strumento nel giorno 'data' (date). Ritorna (float, None) o (None, motivo)."""
+    j, err = etoro_get(f"/api/v1/market-data/instruments/{instrument_id}/history/candles/desc/OneDay/7")
+    if err:
+        return None, err
+    try:
+        blocchi = j["candles"]
+        for c in (blocchi[0]["candles"] if blocchi else []):
+            if c["fromDate"][:10] == f"{data:%Y-%m-%d}":
+                return float(c["close"]), None
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None, "formato inatteso"
+    return None, "giorno non presente"
+
+
+def data_apertura_ny(pos):
+    """Giorno di borsa (ora di New York) in cui la posizione è stata aperta."""
+    s = str(pos.get("openDateTime") or "")
+    try:
+        t = pd.Timestamp(s)
+        t = t.tz_localize("UTC") if t.tzinfo is None else t
+        return t.tz_convert(NY).date()
+    except (ValueError, TypeError):
+        return None
+
+
+def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=None):
+    """Logica pura (testabile senza rete).
+    segnali: lista di dict {ticker, nome, rsi, close, dist} già ordinata per RSI(2) crescente.
+    conto: {'credit', 'positions'} letto da eToro. tabella: leggi_tabella().
+    sedute_di(ticker, data_apertura) -> sedute trascorse (la seduta d'ingresso conta come 1) o None.
+    chiusura_di(ticker) -> ultima chiusura Twelvedata o None.
+    scarti_prezzo: {ticker: scarto % eToro vs Twelvedata} (facoltativo).
+    Ritorna dict con 'azioni' (una per segnale), 'rsi2' (posizioni RSI(2) nel conto), 'altre', 'riepilogo'."""
+    scarti_prezzo = scarti_prezzo or {}
+    id2tic = {}
+    for tic, riga in tabella.items():
+        for i in id_per_ticker(riga):
+            id2tic[i] = tic
+    inizio = pd.Timestamp(INIZIO_DEMO).date()
+    rsi2, altre = [], []
+    for p in conto["positions"]:
+        iid = int(p.get("instrumentID") or 0)
+        tic = id2tic.get(iid)
+        d_ap = data_apertura_ny(p)
+        sistema = (tic is not None and bool(p.get("isBuy")) and int(p.get("leverage") or 1) == 1
+                   and int(p.get("mirrorID") or 0) == 0 and d_ap is not None and d_ap >= inizio)
+        if not sistema:
+            altre.append({"instrumentID": iid, "ticker": tic, "importo": float(p.get("amount") or 0)})
+            continue
+        entrata, sl = float(p.get("openRate") or 0), float(p.get("stopLossRate") or 0)
+        sed = sedute_di(tic, d_ap)
+        c = chiusura_di(tic)
+        R = (c - entrata) / (entrata - sl) if (c is not None and entrata > sl > 0) else None
+        avvisi = []
+        if p.get("isNoStopLoss") or sl <= 0:
+            avvisi.append("SL NON impostato")
+        if p.get("isNoTakeProfit") or float(p.get("takeProfitRate") or 0) <= 0:
+            avvisi.append("TP NON impostato")
+        if sed is None:
+            azione = "sedute non calcolabili (dati mancanti): controllare a mano"
+        elif sed >= MAX_SEDUTE:
+            azione = f"CHIUDERE all'apertura: {MAX_SEDUTE}a seduta già passata"
+        elif sed == MAX_SEDUTE - 1:
+            azione = f"CHIUDERE domani prima della chiusura USA ({MAX_SEDUTE}a seduta)"
+        else:
+            azione = "Mantenere (SL e TP impostati)"
+        rsi2.append({"ticker": tic, "instrumentID": iid, "data": d_ap, "sedute": sed, "R": R,
+                     "importo": float(p.get("amount") or 0), "azione": azione, "avvisi": avvisi})
+
+    investito_tot = sum(float(p.get("amount") or 0) for p in conto["positions"])
+    valore = conto["credit"] + investito_tot              # stima: importi investiti, senza P/L non realizzato
+    tetto = valore * TETTO_PCT / 100
+    espo = sum(x["importo"] for x in rsi2)
+    liquidita = conto["credit"]
+    aperti = {x["ticker"] for x in rsi2}
+    azioni = []
+    for s in segnali:
+        riga = tabella.get(s["ticker"])
+        a = dict(s)
+        a["simbolo"], a["instrument_id"] = simbolo_operativo(riga) if riga else (s["ticker"], None)
+        a["quantita"] = IMPORTO_FISSO / s["close"]
+        a["sltp_usd"] = IMPORTO_FISSO * s["dist"] / s["close"]
+        a["scarto"] = scarti_prezzo.get(s["ticker"])
+        if riga is None:
+            a["azione"], a["motivo"] = "SALTA", "strumento non presente in tabella_simboli.csv"
+        elif s["ticker"] in aperti:
+            a["azione"], a["motivo"] = "SALTA", "posizione RSI(2) già aperta"
+        elif espo + IMPORTO_FISSO > tetto:
+            a["azione"], a["motivo"] = "SALTA", f"tetto del {TETTO_PCT:g}% del conto raggiunto"
+        elif liquidita < IMPORTO_FISSO:
+            a["azione"], a["motivo"] = "SALTA", "liquidità insufficiente"
+        else:
+            a["azione"], a["motivo"] = "APRI", ""
+            espo += IMPORTO_FISSO
+            liquidita -= IMPORTO_FISSO
+            aperti.add(s["ticker"])
+        azioni.append(a)
+    riep = {"valore": valore, "liquidita": conto["credit"], "tetto": tetto,
+            "espo_attuale": sum(x["importo"] for x in rsi2), "espo_dopo": espo,
+            "n_apri": sum(a["azione"] == "APRI" for a in azioni)}
+    return {"azioni": azioni, "rsi2": rsi2, "altre": altre, "riepilogo": riep}
+
+
+def testo_conto(piano, quando, conto_ok, motivo_conto=""):
+    """Righe del messaggio Telegram (privato). Contiene importi del conto: NON va nel log."""
+    righe = []
+    az = piano["azioni"] if piano else []
+    if az:
+        righe.append(f"NUOVI SEGNALI ({len(az)}), dal RSI(2) più basso — apertura USA {quando} (15:30):")
+        for k, a in enumerate(az):
+            base = f"{k + 1}. {a['azione']} {a['simbolo']} ({a['nome']}) RSI {fmt(a['rsi'], 1)}"
+            if a["azione"] == "APRI":
+                base += (f": {fmt(IMPORTO_FISSO, 0)} $ (~{fmt(a['quantita'], 2)} az. a ~{fmt(a['close'])})"
+                         f" · SL {fmt(a['close'] - a['dist'])} · TP {fmt(a['close'] + a['dist'])}"
+                         f" · SL/TP in $ su eToro: ±{fmt(a['sltp_usd'])}")
+            else:
+                base += f": {a['motivo']}"
+            if a.get("scarto") is not None and abs(a["scarto"]) > SOGLIA_SCARTO_PCT:
+                base += f" · ATTENZIONE prezzo eToro diverso del {fmt(a['scarto'], 2)}%: controllare"
+            righe.append(base)
+        righe.append("Se il prezzo eseguito è diverso, tenere le stesse distanze di SL e TP in $.")
+    else:
+        righe.append("Nessun nuovo segnale da eseguire.")
+    righe.append("")
+    if not conto_ok:
+        righe.append(f"CONTO DEMO NON LETTO ({motivo_conto}): istruzioni senza controllo del conto. "
+                     "Verificare a mano posizioni già aperte e liquidità.")
+        return righe
+    rp = piano["riepilogo"]
+    righe.append("CONTO DEMO (solo lettura, valori stimati senza P/L):")
+    righe.append(f"Valore ~{fmt(rp['valore'], 0)} $ · liquidità {fmt(rp['liquidita'], 0)} $ · "
+                 f"RSI(2) {fmt(rp['espo_attuale'], 0)} $ ({fmt(100 * rp['espo_attuale'] / rp['valore'], 0) if rp['valore'] else '-'}%)"
+                 f" → dopo i nuovi {fmt(rp['espo_dopo'], 0)} $ · tetto {TETTO_PCT:g}% = {fmt(rp['tetto'], 0)} $")
+    righe.append(f"Posizioni RSI(2) aperte: {len(piano['rsi2'])}")
+    for x in sorted(piano["rsi2"], key=lambda x: -(x["sedute"] or 0)):
+        sed = "?" if x["sedute"] is None else f"{x['sedute']}/{MAX_SEDUTE}"
+        Rt = "" if x["R"] is None else f" · R {'+' if x['R'] >= 0 else ''}{fmt(x['R'], 2)}"
+        av = (" · " + ", ".join(x["avvisi"])) if x["avvisi"] else ""
+        righe.append(f"- {x['ticker']}: seduta {sed}{Rt} · {x['azione']}{av}")
+    righe.append(f"Altre posizioni (non RSI(2), nessuna istruzione): {len(piano['altre'])}")
+    return righe
 
 
 # =============================================================================
@@ -422,8 +639,8 @@ def run_segnali():
     in_ritardo = dopo_chiusura and not weekend and ora_ny.hour * 60 + ora_ny.minute >= 9 * 60 + 30
     quando = "del prossimo giorno di borsa" if weekend else ("di oggi" if dopo_chiusura else "di domani")
 
-    rischio_usd = CAPITALE * RISCHIO_PCT / 100
-    trade, pendenti, scartati = portafoglio(dati, MAX_POSIZIONI)
+    # v1.3: nessun limite di posizioni -> tutti i segnali dell'ultima chiusura sono "pendenti"
+    trade, pendenti, _ = portafoglio(dati, 10 ** 6)
     aperte, chiusi = [], []
     for t in trade:
         nome = t["nome"]; df = dati[nome]; sym = UNIVERSO[nome][0]; n = len(df); last = df.iloc[-1]
@@ -435,68 +652,92 @@ def run_segnali():
                            "Prezzo ingresso": round(t["entrata"], 2), "SL": round(t["sl"], 2),
                            "TP": round(t["tp"], 2), "Ultima chiusura": round(float(last.close), 2),
                            "R non realizzato": round((last.close - t["entrata"]) / t["rischio"], 2),
-                           "Sedute trascorse": sedute,
-                           "Importo $ (rischio 1R)": round(rischio_usd / t["rischio"] * t["entrata"], 0),
-                           "Azione": azione})
+                           "Sedute trascorse": sedute, "Azione (teorica)": azione})
         elif t["j"] >= n - 10:
             chiusi.append({"Strumento": nome, "Ticker": sym, "Data ingresso": f"{df.time.iloc[t['e']]:%d/%m/%Y}",
                            "Prezzo ingresso": round(t["entrata"], 2), "Data uscita": f"{df.time.iloc[t['j']]:%d/%m/%Y}",
                            "Prezzo uscita": round(t["uscita"], 2), "Motivo": t["motivo"], "R": round(t["R"], 2)})
 
-    def riga_segnale(p, azione):
+    # segnali di oggi, dal RSI(2) più basso. v1.3: decide il conto reale, non il portafoglio teorico:
+    # ogni strumento con segnale all'ultima chiusura è proposto; se è già nel conto diventa SALTA.
+    oggi_sig = [{"nome": n, "i": len(df) - 1, "rsi": float(df.rsi2.values[-1])}
+                for n, df in dati.items() if df.time.iloc[-1].date() == ultima and bool(df.segnale.values[-1])]
+    segnali = []
+    for p in sorted(oggi_sig, key=lambda x: x["rsi"]):
         df = dati[p["nome"]]; last = df.iloc[p["i"]]
-        c, dist = float(last.close), K_ATR * float(last.atr20)
-        imp = rischio_usd / dist * c
-        return {"Strumento": p["nome"], "Ticker": UNIVERSO[p["nome"]][0], "Classe": UNIVERSO[p["nome"]][2],
-                "Data segnale": f"{last.time:%d/%m/%Y}", "RSI(2)": round(p["rsi"], 1),
-                "Entrata indicativa (chiusura)": round(c, 2), "SL": round(c - dist, 2), "TP": round(c + dist, 2),
-                "Distanza SL/TP ($)": round(dist, 2), "Distanza %": round(100 * dist / c, 1),
-                "Importo $ (rischio 1R)": round(imp, 0), "% del capitale": round(100 * imp / CAPITALE, 1),
-                "Azione": azione}
-    segnali = [riga_segnale(p, f"COMPRARE all'apertura USA {quando}; SL e TP alle distanze indicate")
-               for p in sorted(pendenti, key=lambda x: x["rsi"])]
-    esclusi = [riga_segnale(p, f"NON comprare: già {MAX_POSIZIONI} posizioni (limite)")
-               for p in sorted(scartati, key=lambda x: x["rsi"])]
-    S = pd.DataFrame(segnali + esclusi) if (segnali or esclusi) else \
+        segnali.append({"ticker": UNIVERSO[p["nome"]][0], "nome": p["nome"], "classe": UNIVERSO[p["nome"]][2],
+                        "rsi": float(p["rsi"]), "close": float(last.close), "dist": K_ATR * float(last.atr20),
+                        "data": last.time})
+
+    # controllo della chiusura con eToro (solo dati di mercato, solo per gli strumenti con segnale)
+    tabella = leggi_tabella()
+    scarti, err_prezzi = {}, 0
+    for s in segnali:
+        riga = tabella.get(s["ticker"])
+        if not riga:
+            continue
+        _, iid = simbolo_operativo(riga)
+        ce, err = chiusura_etoro(iid, s["data"].date())
+        if err:
+            err_prezzi += 1
+            continue
+        scarti[s["ticker"]] = 100 * (ce - s["close"]) / s["close"]
+
+    # conto demo (solo lettura)
+    tic2nome = {v[0]: k for k, v in UNIVERSO.items()}
+
+    def sedute_di(tic, d):
+        df = dati.get(tic2nome.get(tic))
+        if df is None or d is None:
+            return None
+        n = int((df.time.dt.date >= d).sum())
+        return n if n > 0 else None
+
+    def chiusura_di(tic):
+        df = dati.get(tic2nome.get(tic))
+        return None if df is None else float(df.close.iloc[-1])
+
+    conto, motivo_conto = leggi_conto()
+    conto_ok = conto is not None
+    piano = piano_conto(segnali, conto if conto_ok else {"credit": float("inf"), "positions": []},
+                        tabella, sedute_di, chiusura_di, scarti)
+
+    # report Excel: solo dati di mercato e regole (nessun dato del conto: il report è un artifact pubblico)
+    S = pd.DataFrame([{
+        "Strumento": a["nome"], "Ticker": a["ticker"], "Simbolo eToro": a["simbolo"], "Classe": a["classe"],
+        "Data segnale": f"{a['data']:%d/%m/%Y}", "RSI(2)": round(a["rsi"], 1),
+        "Entrata indicativa (chiusura)": round(a["close"], 2), "SL": round(a["close"] - a["dist"], 2),
+        "TP": round(a["close"] + a["dist"], 2), "Distanza SL/TP ($)": round(a["dist"], 2),
+        "Distanza %": round(100 * a["dist"] / a["close"], 1), "Importo $": round(IMPORTO_FISSO, 0),
+        "Quantità indicativa": round(a["quantita"], 4), "SL/TP in $ su eToro": round(a["sltp_usd"], 2),
+        "Scarto chiusura eToro %": None if a["scarto"] is None else round(a["scarto"], 2),
+        "Azione": f"COMPRARE all'apertura USA {quando} se il messaggio Telegram dice APRI"}
+        for a in piano["azioni"]]) if piano["azioni"] else \
         pd.DataFrame([{"Strumento": "Nessun segnale oggi", "Azione": "nessuna"}])
-    A = pd.DataFrame(aperte) if aperte else pd.DataFrame([{"Strumento": "Nessuna posizione aperta"}])
+    A = pd.DataFrame(aperte) if aperte else pd.DataFrame([{"Strumento": "Nessuna posizione teorica aperta"}])
     Cz = pd.DataFrame(chiusi) if chiusi else pd.DataFrame([{"Strumento": "Nessun trade chiuso negli ultimi 10 giorni"}])
 
     os.makedirs(OUT_DIR, exist_ok=True)
     out = os.path.join(OUT_DIR, f"Segnali_RSI2_{adesso:%Y%m%d_%H%M}.xlsx")
-    scrivi_excel(out, {"Segnali operativi": S, "Posizioni aperte": A, "Chiusi ultimi 10 gg": Cz,
+    scrivi_excel(out, {"Segnali operativi": S, "Posizioni teoriche": A, "Chiusi ultimi 10 gg": Cz,
                        "Dati caricati": caricati,
                        "Regole": pd.DataFrame(REGOLE_TESTO, columns=["Voce", "Regola"])})
     log(f"Report: {out}")
 
-    righe = [f"Segnali RSI(2) v{VERSIONE} — chiusura USA del {ultima:%d/%m/%Y}",
-             f"Capitale {fmt(CAPITALE, 0)} $ · rischio {fmt(RISCHIO_PCT, 1)}% = {fmt(rischio_usd, 0)} $ per trade"
-             f" · max {MAX_POSIZIONI} posizioni",
+    testa = [f"Segnali RSI(2) v{VERSIONE} — chiusura USA del {ultima:%d/%m/%Y}",
+             f"Importo fisso {fmt(IMPORTO_FISSO, 0)} $ · tetto RSI(2) {TETTO_PCT:g}% del conto",
              f"Strumenti analizzati: {len(dati)}/{len(UNIVERSO)}", ""]
     if in_ritardo:
-        righe += ["ATTENZIONE: messaggio IN RITARDO, l'apertura USA di oggi è già passata. "
+        testa += ["ATTENZIONE: messaggio IN RITARDO, l'apertura USA di oggi è già passata. "
                   "Il prezzo attuale può essere lontano dall'entrata indicata: se lo è, saltare il segnale.", ""]
-    if segnali:
-        righe.append(f"NUOVI SEGNALI ({len(segnali)}) — comprare all'apertura USA {quando} (15:30):")
-        for k, r in enumerate(segnali):
-            righe.append(f"{k + 1}. {r['Ticker']} ({r['Strumento']}): entrata ~{fmt(r['Entrata indicativa (chiusura)'])}"
-                         f" · SL {fmt(r['SL'])} · TP {fmt(r['TP'])} · importo ~{fmt(r['Importo $ (rischio 1R)'], 0)} $")
-        righe.append("Se il prezzo eseguito è diverso, tenere le stesse distanze di SL e TP (vedi report).")
-    else:
-        righe.append("Nessun nuovo segnale da eseguire.")
-    if esclusi:
-        righe.append(f"Esclusi per il limite di {MAX_POSIZIONI} posizioni: " + ", ".join(r["Ticker"] for r in esclusi))
-    espo = sum(a["Importo $ (rischio 1R)"] for a in aperte) + sum(x["Importo $ (rischio 1R)"] for x in segnali)
-    righe += ["", f"Posizioni aperte (sistema): {len(aperte)}/{MAX_POSIZIONI}"]
-    for a in aperte:
-        if a["Azione"].startswith("CHIUDERE"):
-            righe.append(f"- {a['Ticker']}: {a['Azione']}")
-    righe.append(f"Esposizione totale (aperte + nuovi): {fmt(espo, 0)} $ = {fmt(100 * espo / CAPITALE, 0)}% del capitale")
-    if espo > CAPITALE:
-        righe.append("ATTENZIONE: supera il capitale. Senza leva aprire solo i primi segnali dell'elenco.")
-    righe += ["", "Strategia NON validata: solo conto demo."]
-    testo = "\n".join(righe)
-    log("\n" + testo)
+    testo = "\n".join(testa + testo_conto(piano, quando, conto_ok, motivo_conto)
+                      + ["", "Strategia NON validata: solo conto demo."])
+    # log pubblico: nessun importo né posizione del conto
+    log("\n".join(testa))
+    log(f"Segnali: {len(segnali)} ({', '.join(s['ticker'] for s in segnali) or 'nessuno'})")
+    log(f"Controllo prezzi eToro: {len(scarti)} confrontati, {err_prezzi} non disponibili, "
+        f"{sum(abs(v) > SOGLIA_SCARTO_PCT for v in scarti.values())} oltre {SOGLIA_SCARTO_PCT:g}%")
+    log("Conto demo: " + ("letto" if conto_ok else f"NON letto ({motivo_conto})"))
     telegram(testo, out)
     if stato:
         os.makedirs(os.path.dirname(stato) or ".", exist_ok=True)
@@ -688,7 +929,50 @@ def run_selftest():
     _, pend3, scart3 = portafoglio(tre, 2)
     ok_port = sorted(p["nome"] for p in pend3) == ["B", "C"] and [p["nome"] for p in scart3] == ["A"]
     log(f"Test limite posizioni (presi B, C; escluso A): {'OK' if ok_port else 'KO'}")
-    if errori or not ok_rsi or not ok_sim or not pend or not ok_port:
+    # v1.3: logica del conto su un conto finto (nessuna chiamata API)
+    ok_conto = True
+    try:
+        tab = leggi_tabella()
+        ok_tab = len(tab) == 46 and tab["CVX"]["instrument_id"] == "1014" and simbolo_operativo(tab["HD"]) == ("HD.RTH", 8772)
+        log(f"Test tabella simboli (46 righe, CVX=1014, HD->HD.RTH): {'OK' if ok_tab else 'KO'}")
+        ok_conto &= ok_tab
+        jnj = {"instrumentID": 2877, "isBuy": True, "leverage": 1, "mirrorID": 0, "openDateTime": "2026-12-11T14:30:04Z",
+               "openRate": 255.0, "stopLossRate": 242.46, "takeProfitRate": 267.54, "amount": 6226.0}
+        ko_vecchia = {"instrumentID": 1024, "isBuy": True, "leverage": 5, "mirrorID": 0,
+                      "openDateTime": "2026-07-08T11:39:39Z", "openRate": 85.1, "stopLossRate": 76.6, "amount": 100.0}
+        aapl_vecchia = {"instrumentID": 1001, "isBuy": True, "leverage": 1, "mirrorID": 0,
+                        "openDateTime": "2026-09-16T18:07:57Z", "openRate": 333.9, "stopLossRate": 267.4, "amount": 50.0}
+        sg = [{"ticker": "JNJ", "nome": "Johnson & Johnson", "rsi": 2.0, "close": 260.0, "dist": 12.0},
+              {"ticker": "COST", "nome": "Costco", "rsi": 3.0, "close": 1000.0, "dist": 40.0},
+              {"ticker": "CVX", "nome": "Chevron", "rsi": 4.0, "close": 200.0, "dist": 8.0},
+              {"ticker": "ZZZ", "nome": "Sconosciuto", "rsi": 5.0, "close": 10.0, "dist": 1.0}]
+        sed = lambda tic, d: 9 if (tic == "JNJ" and str(d) == "2026-12-11") else None
+        chi = lambda tic: 260.0 if tic == "JNJ" else None
+        # 1) conto capiente: JNJ già aperta, COST e CVX APRI, ZZZ non in tabella
+        p1 = piano_conto(sg, {"credit": 33000.0, "positions": [jnj, ko_vecchia, aapl_vecchia]}, tab, sed, chi, {"COST": 0.8})
+        az1 = [(a["ticker"], a["azione"]) for a in p1["azioni"]]
+        r = p1["rsi2"][0] if p1["rsi2"] else {}
+        ok1 = (az1 == [("JNJ", "SALTA"), ("COST", "APRI"), ("CVX", "APRI"), ("ZZZ", "SALTA")]
+               and len(p1["rsi2"]) == 1 and len(p1["altre"]) == 2 and r.get("azione", "").startswith("CHIUDERE domani")
+               and abs(r.get("R", 0) - 5 / 12.54) < 1e-9 and p1["azioni"][1]["simbolo"] == "COST.RTH"
+               and abs(p1["azioni"][1]["quantita"] - 1.0) < 1e-9 and abs(p1["azioni"][2]["sltp_usd"] - 40.0) < 1e-9)
+        log(f"Test conto 1 (già aperta, APRI, posizioni vecchie a parte, 9a seduta, R): {'OK' if ok1 else 'KO'} {az1}")
+        # 2) liquidità per un solo acquisto (conto grande ma investito in vecchie posizioni: il tetto non scatta)
+        p2 = piano_conto(sg[1:3], {"credit": 1500.0, "positions": [dict(ko_vecchia, amount=20000.0)]}, tab, sed, chi)
+        ok2 = [a["azione"] for a in p2["azioni"]] == ["APRI", "SALTA"] and "liquidità" in p2["azioni"][1]["motivo"]
+        log(f"Test conto 2 (liquidità insufficiente per il secondo): {'OK' if ok2 else 'KO'}")
+        # 3) tetto 75%: 6.226 $ già investiti su un conto da 7.226 $ -> nessun nuovo acquisto
+        p3 = piano_conto(sg[1:2], {"credit": 1000.0, "positions": [jnj]}, tab, sed, chi)
+        ok3 = p3["azioni"][0]["azione"] == "SALTA" and "tetto" in p3["azioni"][0]["motivo"]
+        log(f"Test conto 3 (tetto {TETTO_PCT:g}% raggiunto): {'OK' if ok3 else 'KO'}")
+        t = "\n".join(testo_conto(p1, "di domani", True))
+        ok4 = "APRI COST.RTH" in t and "ATTENZIONE prezzo eToro" in t and "CHIUDERE domani" in t
+        log(f"Test testo del messaggio: {'OK' if ok4 else 'KO'}")
+        ok_conto &= ok1 and ok2 and ok3 and ok4
+    except Exception as e:
+        ok_conto = False
+        log(f"Test conto: ERRORE {type(e).__name__}: {e}")
+    if errori or not ok_rsi or not ok_sim or not pend or not ok_port or not ok_conto:
         raise SystemExit("SELFTEST NON SUPERATO: non usare i segnali, inviare il log.")
     log("SELFTEST SUPERATO")
 
