@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
-# Versione 1.3 · 17/12/2026 · Progetto Roadmap Trading
+# Versione 1.4 · 17/12/2026 · Progetto Roadmap Trading
 #   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
 #   1.2: un solo invio per giornata di borsa (STATO_FILE), avviso di messaggio in ritardo, 'oggi'/'domani' corretti
 #   1.3: (solo modalità segnali) importo FISSO per operazione (IMPORTO_FISSO, default 1000 $), nessun limite
@@ -10,6 +10,8 @@
 #        posizioni RSI(2) aperte, elenco a parte delle altre posizioni. Controllo della chiusura con eToro
 #        (.RTH): avviso se lo scarto supera SOGLIA_SCARTO_PCT. Dati del conto SOLO su Telegram: mai nel log
 #        né nel report Excel (il repository è pubblico). La modalità storico resta quella della v1.2.
+#   1.4: (solo modalità storico) RSI(2) al segnale e fascia per ogni trade; foglio "Frequenza TP per fascia"
+#        (fasce fissate prima di guardare i dati: <2, 2-5, 5-10; primo 70% contro ultimo 30%). Segnali invariati.
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -42,7 +44,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.3"
+VERSIONE = "1.4"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -330,6 +332,45 @@ def statistiche(R):
             "Perdita media R": round(l.mean(), 2) if len(l) else 0,
             "Totale R": round(R.sum(), 1), "Max perdite di fila": serie_perdite(R),
             "Drawdown max R": round(max_dd(R), 1)}
+
+
+# Fasce di RSI(2) fissate il 17/12/2026 PRIMA di guardare i risultati (niente scelte a posteriori).
+FASCE_RSI = [(0.0, 2.0, "RSI < 2"), (2.0, 5.0, "RSI 2-5"), (5.0, RSI_SOGLIA, "RSI 5-10")]
+
+
+def fascia_rsi(r):
+    for lo, hi, nome in FASCE_RSI:
+        if lo <= r < hi:
+            return nome
+    return "fuori fascia"
+
+
+def frequenze(T):
+    """Frequenza storica degli esiti per classe e fascia di RSI(2), con controllo di stabilità
+    (primo 70% contro ultimo 30% del periodo). Esiti: TP (anche in gap), SL (anche in gap), uscita a tempo."""
+    if T.empty:
+        return pd.DataFrame()
+    cut = T.Ingresso.min() + (T.Ingresso.max() - T.Ingresso.min()) * 0.7
+    righe = []
+    classi = ["Tutte"] + sorted(T.Classe.unique())
+    fasce = [f[2] for f in FASCE_RSI] + ["Tutte le fasce"]
+    for cl in classi:
+        for fa in fasce:
+            s = T if cl == "Tutte" else T[T.Classe == cl]
+            s = s if fa == "Tutte le fasce" else s[s["Fascia RSI"] == fa]
+            if s.empty:
+                continue
+            a, b = s[s.Ingresso < cut], s[s.Ingresso >= cut]
+            tp = lambda x: round(100 * x.Motivo.str.startswith("TP").mean(), 1) if len(x) else None
+            ex = lambda x: round(float(x.R.mean()), 3) if len(x) else None
+            righe.append({"Classe": cl, "Fascia RSI": fa, "Casi": len(s), "TP %": tp(s),
+                          "SL %": round(100 * s.Motivo.str.startswith("SL").mean(), 1),
+                          "Uscita a tempo %": round(100 * (s.Motivo == f"{MAX_SEDUTE} sedute").mean(), 1),
+                          "Vincenti %": round(100 * (s.R > 0).mean(), 1), "Expectancy R": ex(s),
+                          "TP % primo 70%": tp(a), "TP % ultimo 30%": tp(b),
+                          "Expectancy primo 70%": ex(a), "Expectancy ultimo 30%": ex(b),
+                          "Casi ultimo 30%": len(b)})
+    return pd.DataFrame(righe)
 
 
 def t_welch(a, b):
@@ -757,7 +798,9 @@ def run_storico():
         trade, _ = percorri(df, df.segnale.values)
         chiusi = [t for t in trade if t["j"] is not None]
         for t in chiusi:
+            rsi_sig = float(df.rsi2.values[t["i"]])
             righe.append({"Strumento": nome, "Ticker": sym, "Classe": cls,
+                          "RSI(2) al segnale": round(rsi_sig, 2), "Fascia RSI": fascia_rsi(rsi_sig),
                           "Ingresso": df.time.iloc[t["e"]], "Uscita": df.time.iloc[t["j"]],
                           "Prezzo ingresso": round(t["entrata"], 2), "SL": round(t["sl"], 2),
                           "TP": round(t["tp"], 2), "Prezzo uscita": round(t["uscita"], 2),
@@ -798,6 +841,7 @@ def run_storico():
                                          **{"Vincenti %": ("R", lambda r: 100 * (r > 0).mean())}).round(2)
     PA = PA.reset_index().rename(columns={"Uscita": "Anno"})
     PM = T.groupby("Motivo").agg(Trade=("R", "size"), **{"R medio": ("R", "mean")}).round(3).reset_index()
+    FQ = frequenze(T)
 
     # ---- portafoglio realistico: limite di posizioni, capitale composto
     tp, _, _ = portafoglio(dati, MAX_POSIZIONI)
@@ -843,6 +887,7 @@ def run_storico():
     T2 = T.copy()
     T2["Ingresso"] = T2.Ingresso.dt.strftime("%Y-%m-%d"); T2["Uscita"] = T2.Uscita.dt.strftime("%Y-%m-%d")
     scrivi_excel(out, {"Portafoglio": PORT, "Portafoglio per anno": PORT_ANNI, "Riepilogo segnale": RIP,
+                       "Frequenza TP per fascia": FQ,
                        "Per anno (R)": PA, "Per strumento": PS, "Per motivo di uscita": PM,
                        "Trade": T2, "Dati caricati": caricati,
                        "Regole e limiti": pd.DataFrame(come, columns=["Voce", "Testo"])})
@@ -859,7 +904,11 @@ def run_storico():
              f"Trade presi: {len(tp_chiusi)} · vincenti {fmt(100 * np.mean(np.asarray(Rp) > 0), 1)}%\n"
              f"Rendimento medio annuo: {fmt(100 * cagr, 1)}% · Drawdown max: {fmt(100 * dd_port, 1)}%\n"
              f"Peggior anno: {fmt(100 * rend_anno.min(), 1)}% · anni negativi {int((rend_anno < 0).sum())}/{len(rend_anno)}\n"
-             f"Storico ottimistico, non è una previsione.")
+             f"Storico ottimistico, non è una previsione.\n\n"
+             "FREQUENZA TP per fascia RSI(2), tutte le classi (TP% · vincenti% · R medio · casi):\n"
+             + "\n".join(f"{r['Fascia RSI']}: {fmt(r['TP %'], 1)}% · {fmt(r['Vincenti %'], 1)}% · "
+                         f"{fmt(r['Expectancy R'], 3)} R · {int(r['Casi'])}"
+                         for _, r in FQ[FQ.Classe == "Tutte"].iterrows()))
     log("\n" + testo)
     telegram(testo, out)
 
@@ -929,6 +978,20 @@ def run_selftest():
     _, pend3, scart3 = portafoglio(tre, 2)
     ok_port = sorted(p["nome"] for p in pend3) == ["B", "C"] and [p["nome"] for p in scart3] == ["A"]
     log(f"Test limite posizioni (presi B, C; escluso A): {'OK' if ok_port else 'KO'}")
+    # v1.4: fasce di RSI(2) e tabella delle frequenze su trade finti
+    Tf = pd.DataFrame({"Classe": ["Azione USA"] * 4 + ["ETF indice"] * 2,
+                       "Fascia RSI": [fascia_rsi(x) for x in (1.0, 1.5, 3.0, 7.0, 1.0, 9.9)],
+                       "Ingresso": pd.to_datetime(["2010-01-01", "2012-01-01", "2014-01-01", "2016-01-01",
+                                                   "2018-01-01", "2020-01-01"]),
+                       "Motivo": ["TP", "SL", "TP (gap)", f"{MAX_SEDUTE} sedute", "TP", "SL (gap)"],
+                       "R": [1.0, -1.0, 1.2, 0.3, 1.0, -1.4]})
+    F = frequenze(Tf)
+    g = F[(F.Classe == "Tutte") & (F["Fascia RSI"] == "RSI < 2")].iloc[0]
+    ok_fq = (fascia_rsi(1.99) == "RSI < 2" and fascia_rsi(2.0) == "RSI 2-5" and fascia_rsi(9.99) == "RSI 5-10"
+             and int(g["Casi"]) == 3 and abs(g["TP %"] - 66.7) < 0.05 and abs(g["Vincenti %"] - 66.7) < 0.05
+             and int(F[(F.Classe == "Tutte") & (F["Fascia RSI"] == "Tutte le fasce")].iloc[0]["Casi"]) == 6)
+    log(f"Test fasce RSI e frequenze TP: {'OK' if ok_fq else 'KO'}")
+
     # v1.3: logica del conto su un conto finto (nessuna chiamata API)
     ok_conto = True
     try:
@@ -972,7 +1035,7 @@ def run_selftest():
     except Exception as e:
         ok_conto = False
         log(f"Test conto: ERRORE {type(e).__name__}: {e}")
-    if errori or not ok_rsi or not ok_sim or not pend or not ok_port or not ok_conto:
+    if errori or not ok_rsi or not ok_sim or not pend or not ok_port or not ok_conto or not ok_fq:
         raise SystemExit("SELFTEST NON SUPERATO: non usare i segnali, inviare il log.")
     log("SELFTEST SUPERATO")
 
