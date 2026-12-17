@@ -1,0 +1,47 @@
+name: Storico RSI2 EU Asia
+
+# Solo manuale (Actions -> Storico RSI2 EU Asia -> Run workflow).
+# Backtest RSI(2) su 26 titoli di Europa e Hong Kong con candele eToro (solo dati di mercato,
+# nessun dato del conto) + controllo sui 46 titoli USA (Twelvedata) sullo stesso periodo.
+# Regole prese da segnali_rsi2.py. Excel come artifact del run, riepilogo e report su Telegram.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trading-v5            # mai insieme agli altri run (quote API)
+  cancel-in-progress: false
+
+jobs:
+  storico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OUT_DIR: OUTPUT
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Installa dipendenze (versioni fissate)
+        run: pip install --quiet "pandas==2.2.3" "numpy==2.1.3" "openpyxl==3.1.5" "requests==2.32.3" "exchange_calendars==4.13.4"
+      - name: Selftest
+        run: python -I storico_eu_asia.py selftest
+      - name: Backtest
+        env:
+          ETORO_API_KEY: ${{ secrets.ETORO_API_KEY }}
+          ETORO_USER_KEY: ${{ secrets.ETORO_USER_KEY }}
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -I storico_eu_asia.py
+      - name: Carica l'Excel come artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storico-eu-asia-${{ github.run_id }}
+          path: OUTPUT/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
