@@ -1,0 +1,105 @@
+# .github/workflows/segnali_eu_hk.yml
+# Strategia RSI(2) in trend — segnali giornalieri EUROPA e HONG KONG per il conto DEMO eToro.
+# Versione 1.0 · 19/12/2026 · script segnali_eu_hk.py (regole lette da segnali_rsi2.py, che non cambia)
+#
+#  - Automatico: 4 tentativi per mercato dopo la chiusura, perche' GitHub ritarda o salta i run
+#    pianificati. Un solo messaggio per mercato e per giornata (cache di stato separata per mercato).
+#    Se manca la candela di oggi su eToro non invia e riprova; all'ultimo tentativo invia comunque.
+#    Il mercato si riconosce dal minuto del cron: :41 = Hong Kong, :13 = Europa.
+#    Orari UTC -> Roma (inverno; d'estate +1 ora):
+#      Hong Kong (chiude 09:00 Roma): 08:41 -> 09:41 · 11:41 -> 12:41 · 14:41 -> 15:41 · 18:41 -> 19:41
+#      Europa (chiude 17:30 Roma):    17:13 -> 18:13 · 19:13 -> 20:13 · 23:13 -> 00:13 · 03:13 -> 04:13
+#  - Manuale (Actions -> Segnali RSI2 EU HK -> Run workflow): scegliere il mercato; invia sempre.
+#  - Prima di ogni run: selftest di segnali_rsi2.py e di segnali_eu_hk.py.
+#  - Variabili facoltative (Settings -> Secrets and variables -> Actions -> Variables):
+#    IMPORTO_FISSO (default 1000), TETTO_PCT (default 75), INIZIO_EU_HK (default 2026-12-19).
+name: Segnali RSI2 EU HK
+
+on:
+  workflow_dispatch:
+    inputs:
+      mercato:
+        description: "eu (Europa) oppure hk (Hong Kong)"
+        default: "eu"
+        type: choice
+        options: [eu, hk]
+  schedule:
+    - cron: "41 8 * * 1-5"
+    - cron: "41 11 * * 1-5"
+    - cron: "41 14 * * 1-5"
+    - cron: "41 18 * * 1-5"
+    - cron: "13 17 * * 1-5"
+    - cron: "13 19 * * 1-5"
+    - cron: "13 23 * * 1-5"
+    - cron: "13 3 * * 2-6"
+
+permissions:
+  contents: read
+  actions: write               # necessario per salvare la cache dello stato
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      # un gruppo per mercato: un run di un mercato non cancella quelli in attesa dell'altro
+      group: rsi2-${{ inputs.mercato || (startsWith(github.event.schedule, '41 ') && 'hk' || 'eu') }}
+      cancel-in-progress: false
+    env:
+      MERCATO: ${{ inputs.mercato || (startsWith(github.event.schedule, '41 ') && 'hk' || 'eu') }}
+      ULTIMO_TENTATIVO: ${{ github.event.schedule == '41 18 * * 1-5' || github.event.schedule == '13 3 * * 2-6' }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ETORO_API_KEY: ${{ secrets.ETORO_API_KEY }}
+      ETORO_USER_KEY: ${{ secrets.ETORO_USER_KEY }}
+      IMPORTO_FISSO: ${{ vars.IMPORTO_FISSO }}
+      TETTO_PCT: ${{ vars.TETTO_PCT }}
+      INIZIO_EU_HK: ${{ vars.INIZIO_EU_HK }}
+      EVENTO: ${{ github.event_name }}
+      OUT_DIR: OUTPUT
+      STATO_FILE: stato/ultimo_invio.txt
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Recupera lo stato (ultima chiusura inviata per il mercato)
+        uses: actions/cache/restore@v4
+        with:
+          path: stato
+          key: rsi2-${{ env.MERCATO }}-stato-${{ github.run_id }}
+          restore-keys: |
+            rsi2-${{ env.MERCATO }}-stato-
+
+      - name: Stato attuale
+        run: echo "mercato $MERCATO · ultimo tentativo $ULTIMO_TENTATIVO"; cat stato/ultimo_invio.txt 2>/dev/null || echo "nessuno stato salvato"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installa dipendenze (versioni fissate)
+        run: pip install --quiet "pandas==2.2.3" "numpy==2.1.3" "openpyxl==3.1.5" "requests==2.32.3" "exchange_calendars==4.13.4"
+
+      - name: Selftest regole (segnali_rsi2.py)
+        run: python -I segnali_rsi2.py selftest
+
+      - name: Selftest EU/HK
+        run: python -I segnali_eu_hk.py selftest
+
+      - name: Segnali (${{ env.MERCATO }})
+        run: python -I segnali_eu_hk.py
+
+      - name: Salva lo stato
+        if: success() && hashFiles('stato/ultimo_invio.txt') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: stato
+          key: rsi2-${{ env.MERCATO }}-stato-${{ github.run_id }}
+
+      - name: Carica il report come artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-rsi2-${{ env.MERCATO }}-${{ github.run_id }}
+          path: OUTPUT/*.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
