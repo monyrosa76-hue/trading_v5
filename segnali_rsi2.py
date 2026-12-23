@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # segnali_rsi2.py — Strategia semplice "RSI(2) in trend" per il conto DEMO eToro.
-# Versione 1.5 · 17/12/2026 · Progetto Roadmap Trading
+# Versione 1.6 · 23/12/2026 · Progetto Roadmap Trading
 #   1.1: rischio 0,5% per trade, massimo 12 posizioni aperte insieme (precedenza a RSI(2) più basso)
 #   1.2: un solo invio per giornata di borsa (STATO_FILE), avviso di messaggio in ritardo, 'oggi'/'domani' corretti
 #   1.3: (solo modalità segnali) importo FISSO per operazione (IMPORTO_FISSO, default 1000 $), nessun limite
@@ -14,6 +14,10 @@
 #        (fasce fissate prima di guardare i dati: <2, 2-5, 5-10; primo 70% contro ultimo 30%). Segnali invariati.
 #   1.5: nel messaggio dei segnali una riga fissa con le frequenze storiche complessive (STORICO_RIGA).
 #        Le fasce di RSI(2) non hanno mostrato differenze (storico del 17/12/2026): nessun dato per fascia.
+#   1.6: (solo modalità segnali) il tetto del 75% conta anche le posizioni RSI(2) di Europa e Hong Kong
+#        (tabella_simboli_eu_hk.csv, condivisa con segnali_eu_hk.py; posizioni aperte da 'inizio_demo'),
+#        elencate a parte e non più tra le "altre". Importo di ogni posizione RSI(2) nel messaggio, con
+#        avviso se si scosta di oltre SOGLIA_IMPORTO_PCT (10%) dall'importo fisso. Regole invariate.
 #
 # REGOLE (le stesse in segnali, storico e simulazione):
 #   1. Trend:    chiusura di oggi > media mobile a 200 giorni (SMA200)
@@ -46,7 +50,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.5"
+VERSIONE = "1.6"
 NY, ROMA = ZoneInfo("America/New_York"), ZoneInfo("Europe/Rome")
 
 # ---- parametri della strategia (modificarli = nuova versione, da annotare in STRATEGIA_RSI2.md)
@@ -76,6 +80,8 @@ STORICO_RIGA = ("Storico della strategia (6.477 segnali, 2007-2026): TP raggiunt
                 "uscita a tempo 28% · chiusi in guadagno 55% · media +0,08 R (ultimi anni +0,05 R). "
                 "Storico ottimistico, non è una previsione sul singolo segnale.")
 TABELLA_SIMBOLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tabella_simboli.csv")
+TABELLA_EU_HK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tabella_simboli_eu_hk.csv")
+SOGLIA_IMPORTO_PCT = 10.0   # v1.6: avviso se l'importo investito si scosta di oltre il 10% da IMPORTO_FISSO
 
 # ---- universo: nome -> (simbolo, borsa o None, classe)
 #      borsa None = si chiede il titolo quotato negli Stati Uniti (parametro country)
@@ -455,6 +461,29 @@ def leggi_tabella(percorso=TABELLA_SIMBOLI):
         return {r["ticker_segnali"]: r for r in csv.DictReader(f)}
 
 
+def leggi_tabella_eu_hk(percorso=TABELLA_EU_HK):
+    """v1.6: titoli RSI(2) di Europa e Hong Kong (condivisa con segnali_eu_hk.py).
+    Ritorna una lista di dict: simbolo, instrument_id (int), mercato, gruppo, borsa, inizio_demo (date)."""
+    import csv
+    with open(percorso, encoding="utf-8") as f:
+        righe = list(csv.DictReader(f))
+    out = []
+    for r in righe:
+        out.append({"simbolo": r["simbolo"].strip(), "instrument_id": int(r["instrument_id"]),
+                    "mercato": r["mercato"].strip().lower(), "gruppo": r["gruppo"].strip(),
+                    "borsa": r["borsa"].strip(), "inizio_demo": pd.Timestamp(r["inizio_demo"].strip()).date()})
+    if len({r["instrument_id"] for r in out}) != len(out):
+        raise SystemExit("tabella_simboli_eu_hk.csv: instrument_id ripetuti.")
+    return out
+
+
+def avviso_importo(importo):
+    """v1.6: testo di avviso se l'importo si scosta di oltre SOGLIA_IMPORTO_PCT dall'importo fisso, altrimenti ''."""
+    if IMPORTO_FISSO > 0 and abs(importo - IMPORTO_FISSO) > IMPORTO_FISSO * SOGLIA_IMPORTO_PCT / 100:
+        return f"importo {fmt(importo, 0)} $ diverso da {fmt(IMPORTO_FISSO, 0)} $: controllare"
+    return ""
+
+
 def id_per_ticker(riga):
     """Tutti i codici eToro dello strumento (normale e .RTH)."""
     return {int(x) for x in (riga.get("instrument_id"), riga.get("instrument_id_rth")) if x}
@@ -527,15 +556,18 @@ def data_apertura_ny(pos):
         return None
 
 
-def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=None):
+def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=None, eu_hk=None):
     """Logica pura (testabile senza rete).
     segnali: lista di dict {ticker, nome, rsi, close, dist} già ordinata per RSI(2) crescente.
     conto: {'credit', 'positions'} letto da eToro. tabella: leggi_tabella().
     sedute_di(ticker, data_apertura) -> sedute trascorse (la seduta d'ingresso conta come 1) o None.
     chiusura_di(ticker) -> ultima chiusura Twelvedata o None.
     scarti_prezzo: {ticker: scarto % eToro vs Twelvedata} (facoltativo).
-    Ritorna dict con 'azioni' (una per segnale), 'rsi2' (posizioni RSI(2) nel conto), 'altre', 'riepilogo'."""
+    eu_hk: leggi_tabella_eu_hk() (v1.6). Le posizioni RSI(2) di Europa e Hong Kong contano nel tetto.
+    Ritorna dict con 'azioni' (una per segnale), 'rsi2' (posizioni RSI(2) USA nel conto), 'eu_hk', 'altre', 'riepilogo'."""
     scarti_prezzo = scarti_prezzo or {}
+    tab_eu = {r["instrument_id"]: r for r in (eu_hk or [])}
+    eu_hk_pos = []
     id2tic = {}
     for tic, riga in tabella.items():
         for i in id_per_ticker(riga):
@@ -545,6 +577,19 @@ def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=N
     for p in conto["positions"]:
         iid = int(p.get("instrumentID") or 0)
         tic = id2tic.get(iid)
+        if iid in tab_eu:                                  # v1.6: posizione Europa / Hong Kong
+            r = tab_eu[iid]
+            try:
+                t = pd.Timestamp(str(p.get("openDateTime") or ""))
+                d_eu = (t.tz_localize("UTC") if t.tzinfo is None else t).date()
+            except (ValueError, TypeError):
+                d_eu = None
+            if (bool(p.get("isBuy")) and int(p.get("leverage") or 1) == 1 and int(p.get("mirrorID") or 0) == 0
+                    and d_eu is not None and d_eu >= r["inizio_demo"]):
+                imp = float(p.get("amount") or 0)
+                eu_hk_pos.append({"simbolo": r["simbolo"], "mercato": r["mercato"], "importo": imp,
+                                  "avviso": avviso_importo(imp)})
+                continue
         d_ap = data_apertura_ny(p)
         sistema = (tic is not None and bool(p.get("isBuy")) and int(p.get("leverage") or 1) == 1
                    and int(p.get("mirrorID") or 0) == 0 and d_ap is not None and d_ap >= inizio)
@@ -560,6 +605,8 @@ def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=N
             avvisi.append("SL NON impostato")
         if p.get("isNoTakeProfit") or float(p.get("takeProfitRate") or 0) <= 0:
             avvisi.append("TP NON impostato")
+        if avviso_importo(float(p.get("amount") or 0)):
+            avvisi.append(avviso_importo(float(p.get("amount") or 0)))
         if sed is None:
             azione = "sedute non calcolabili (dati mancanti): controllare a mano"
         elif sed >= MAX_SEDUTE:
@@ -574,7 +621,8 @@ def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=N
     investito_tot = sum(float(p.get("amount") or 0) for p in conto["positions"])
     valore = conto["credit"] + investito_tot              # stima: importi investiti, senza P/L non realizzato
     tetto = valore * TETTO_PCT / 100
-    espo = sum(x["importo"] for x in rsi2)
+    espo = sum(x["importo"] for x in rsi2) + sum(x["importo"] for x in eu_hk_pos)
+    espo_iniziale = espo
     liquidita = conto["credit"]
     aperti = {x["ticker"] for x in rsi2}
     azioni = []
@@ -600,9 +648,9 @@ def piano_conto(segnali, conto, tabella, sedute_di, chiusura_di, scarti_prezzo=N
             aperti.add(s["ticker"])
         azioni.append(a)
     riep = {"valore": valore, "liquidita": conto["credit"], "tetto": tetto,
-            "espo_attuale": sum(x["importo"] for x in rsi2), "espo_dopo": espo,
+            "espo_attuale": espo_iniziale, "espo_dopo": espo,
             "n_apri": sum(a["azione"] == "APRI" for a in azioni)}
-    return {"azioni": azioni, "rsi2": rsi2, "altre": altre, "riepilogo": riep}
+    return {"azioni": azioni, "rsi2": rsi2, "eu_hk": eu_hk_pos, "altre": altre, "riepilogo": riep}
 
 
 def testo_conto(piano, quando, conto_ok, motivo_conto=""):
@@ -633,14 +681,19 @@ def testo_conto(piano, quando, conto_ok, motivo_conto=""):
     rp = piano["riepilogo"]
     righe.append("CONTO DEMO (solo lettura, valori stimati senza P/L):")
     righe.append(f"Valore ~{fmt(rp['valore'], 0)} $ · liquidità {fmt(rp['liquidita'], 0)} $ · "
-                 f"RSI(2) {fmt(rp['espo_attuale'], 0)} $ ({fmt(100 * rp['espo_attuale'] / rp['valore'], 0) if rp['valore'] else '-'}%)"
+                 f"RSI(2) tutti i mercati {fmt(rp['espo_attuale'], 0)} $ ({fmt(100 * rp['espo_attuale'] / rp['valore'], 0) if rp['valore'] else '-'}%)"
                  f" → dopo i nuovi {fmt(rp['espo_dopo'], 0)} $ · tetto {TETTO_PCT:g}% = {fmt(rp['tetto'], 0)} $")
-    righe.append(f"Posizioni RSI(2) aperte: {len(piano['rsi2'])}")
+    righe.append(f"Posizioni RSI(2) USA aperte: {len(piano['rsi2'])}")
     for x in sorted(piano["rsi2"], key=lambda x: -(x["sedute"] or 0)):
         sed = "?" if x["sedute"] is None else f"{x['sedute']}/{MAX_SEDUTE}"
         Rt = "" if x["R"] is None else f" · R {'+' if x['R'] >= 0 else ''}{fmt(x['R'], 2)}"
         av = (" · " + ", ".join(x["avvisi"])) if x["avvisi"] else ""
-        righe.append(f"- {x['ticker']}: seduta {sed}{Rt} · {x['azione']}{av}")
+        righe.append(f"- {x['ticker']}: seduta {sed}{Rt} · {fmt(x['importo'], 0)} $ · {x['azione']}{av}")
+    eh = piano.get("eu_hk") or []
+    righe.append(f"Posizioni RSI(2) Europa/Hong Kong: {len(eh)}"
+                 + (f" ({fmt(sum(x['importo'] for x in eh), 0)} $, istruzioni nei messaggi Europa e Hong Kong)" if eh else ""))
+    for x in eh:
+        righe.append(f"- {x['simbolo']}: {fmt(x['importo'], 0)} $" + (f" · {x['avviso']}" if x["avviso"] else ""))
     righe.append(f"Altre posizioni (non RSI(2), nessuna istruzione): {len(piano['altre'])}")
     return righe
 
@@ -748,7 +801,7 @@ def run_segnali():
     conto, motivo_conto = leggi_conto()
     conto_ok = conto is not None
     piano = piano_conto(segnali, conto if conto_ok else {"credit": float("inf"), "positions": []},
-                        tabella, sedute_di, chiusura_di, scarti)
+                        tabella, sedute_di, chiusura_di, scarti, leggi_tabella_eu_hk())
 
     # report Excel: solo dati di mercato e regole (nessun dato del conto: il report è un artifact pubblico)
     S = pd.DataFrame([{
@@ -1036,6 +1089,27 @@ def run_selftest():
         p3 = piano_conto(sg[1:2], {"credit": 1000.0, "positions": [jnj]}, tab, sed, chi)
         ok3 = p3["azioni"][0]["azione"] == "SALTA" and "tetto" in p3["azioni"][0]["motivo"]
         log(f"Test conto 3 (tetto {TETTO_PCT:g}% raggiunto): {'OK' if ok3 else 'KO'}")
+        # 5) v1.6: conto 2.300 $, tetto 1.725 $: con SAP.DE (1.000 $) nel tetto COST va SALTA; senza tabella EU sarebbe APRI
+        eu = leggi_tabella_eu_hk()
+        ok_eu_tab = (len(eu) == 26 and sum(r["mercato"] == "eu" for r in eu) == 21
+                     and sum(r["mercato"] == "hk" for r in eu) == 5)
+        sap_de = {"instrumentID": 1202, "isBuy": True, "leverage": 1, "mirrorID": 0, "amount": 1000.0,
+                  "openDateTime": "2026-12-21T08:05:00Z"}
+        sie_vecchia = {"instrumentID": 1200, "isBuy": True, "leverage": 1, "mirrorID": 0, "amount": 100.0,
+                       "openDateTime": "2026-12-01T08:05:00Z"}
+        p5 = piano_conto(sg[1:2], {"credit": 1200.0, "positions": [sap_de, sie_vecchia]}, tab, sed, chi, None, eu)
+        p5b = piano_conto(sg[1:2], {"credit": 1200.0, "positions": [sap_de, sie_vecchia]}, tab, sed, chi)
+        ok5 = (ok_eu_tab and len(p5["eu_hk"]) == 1 and p5["eu_hk"][0]["simbolo"] == "SAP.DE" and len(p5["altre"]) == 1
+               and abs(p5["riepilogo"]["espo_attuale"] - 1000) < 1e-9 and p5["azioni"][0]["azione"] == "SALTA"
+               and "tetto" in p5["azioni"][0]["motivo"] and p5b["azioni"][0]["azione"] == "APRI")
+        log(f"Test conto 5 (v1.6: tabella EU/HK 26 titoli, SAP.DE nel tetto, SIE.DE vecchia tra le altre): "
+            f"{'OK' if ok5 else 'KO'}")
+        t5 = "\n".join(testo_conto(p5, "di domani", True))
+        ok6 = ("Posizioni RSI(2) Europa/Hong Kong: 1" in t5 and "- SAP.DE: 1.000 $" in t5
+               and avviso_importo(6226.0).startswith("importo 6.226 $ diverso") and avviso_importo(1080.0) == ""
+               and avviso_importo(1150.0) != "" and "6.226 $ diverso" in "\n".join(testo_conto(p1, "di domani", True)))
+        log(f"Test conto 6 (v1.6: riga Europa/Hong Kong, avviso importo oltre {SOGLIA_IMPORTO_PCT:g}%): {'OK' if ok6 else 'KO'}")
+        ok_conto &= ok5 and ok6
         t = "\n".join(testo_conto(p1, "di domani", True))
         ok4 = "APRI COST.RTH" in t and "ATTENZIONE prezzo eToro" in t and "CHIUDERE domani" in t
         log(f"Test testo del messaggio: {'OK' if ok4 else 'KO'}")

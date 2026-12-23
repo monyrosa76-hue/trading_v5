@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""segnali_eu_hk.py - v1.0 - Segnali RSI(2) giornalieri per EUROPA e HONG KONG (conto DEMO eToro).
+"""segnali_eu_hk.py - v1.1 - Segnali RSI(2) giornalieri per EUROPA e HONG KONG (conto DEMO eToro).
+
+v1.1 (23/12/2026): titoli letti da tabella_simboli_eu_hk.csv (condivisa con segnali_rsi2.py v1.6, che conta
+le posizioni EU/HK nel tetto); data di inizio per titolo (colonna inizio_demo) al posto di INIZIO_EU_HK.
+Importo di ogni posizione nel messaggio, con avviso se si scosta di oltre il 10% dall'importo fisso.
 
 Approvato da Mony il 19/12/2026 (proposta del 17/12):
   - script separato: le regole sono quelle di segnali_rsi2.py, caricato dal file con importlib
@@ -9,7 +13,7 @@ Approvato da Mony il 19/12/2026 (proposta del 17/12):
   - candela mancante in una delle ultime 5 sedute del titolo -> SALTA (RSI(2) calcolato su dati incompleti).
   - candela di oggi mancante: nessun invio, si riprova al tentativo successivo; all'ultimo tentativo
     si invia comunque, con i titoli senza candela segnati SALTA.
-  - posizioni RSI(2) EU/HK riconosciute nel conto se aperte da INIZIO_EU_HK (giorno del primo run);
+  - posizioni RSI(2) EU/HK riconosciute nel conto se aperte da 'inizio_demo' (tabella_simboli_eu_hk.csv);
     il tetto del 75% conta le posizioni RSI(2) di TUTTI i mercati (USA da tabella_simboli.csv).
   - un invio per mercato e per giornata (STATO_FILE separato per mercato).
 
@@ -17,7 +21,7 @@ REGOLE: quelle di segnali_rsi2.py (SMA200, RSI(2) < 10, SL/TP = 2 x ATR(20), 10 
 tetto 75%). Entrata all'apertura locale del giorno dopo.
 
 Variabili d'ambiente: MERCATO (eu|hk), ETORO_API_KEY, ETORO_USER_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
-IMPORTO_FISSO, TETTO_PCT, INIZIO_EU_HK, STATO_FILE, OUT_DIR, EVENTO, ULTIMO_TENTATIVO (true/false).
+IMPORTO_FISSO, TETTO_PCT, STATO_FILE, OUT_DIR, EVENTO, ULTIMO_TENTATIVO (true/false).
 Dati del conto SOLO su Telegram: mai nel log ne' nel report Excel (il repository e' pubblico).
 
 Uso: python -I segnali_eu_hk.py            -> segnali del mercato in MERCATO
@@ -37,7 +41,7 @@ import exchange_calendars as xcals
 import pandas as pd
 import requests
 
-VERSIONE = "1.0"
+VERSIONE = "1.1"
 CARTELLA = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -58,33 +62,20 @@ ULTIME_SEDUTE = 5              # finestra del controllo dati incompleti (decisio
 IMPORTO_FISSO = R2.IMPORTO_FISSO
 TETTO_PCT = R2.TETTO_PCT
 MAX_SEDUTE = R2.MAX_SEDUTE
-INIZIO_EU_HK = os.environ.get("INIZIO_EU_HK", "") or "2026-12-19"
 OUT_DIR = os.environ.get("OUT_DIR", "") or "OUTPUT"
 VALUTE = {"XETR": "EUR", "XPAR": "EUR", "XAMS": "EUR", "XMAD": "EUR", "XMIL": "EUR",
           "XSWX": "CHF", "XHKG": "HKD"}
 SIMBOLO_VALUTA = {"EUR": "€", "CHF": "CHF", "HKD": "HK$"}
 
-# (simbolo eToro, instrumentId, gruppo, borsa MIC) - inventario 17/12/2026
-TITOLI = {
-    "eu": [
-        ("ASML.NV", 4509, "Europa", "XAMS"), ("SAP.DE", 1202, "Europa", "XETR"),
-        ("SIE.DE", 1200, "Europa", "XETR"), ("ALV.DE", 1204, "Europa", "XETR"),
-        ("DTE.DE", 1207, "Europa", "XETR"), ("MC.PA", 1253, "Europa", "XPAR"),
-        ("OR.PA", 1256, "Europa", "XPAR"), ("SAN.PA", 1262, "Europa", "XPAR"),
-        ("TTE.PA", 1246, "Europa", "XPAR"), ("AIR.PA", 1234, "Europa", "XPAR"),
-        ("SU.PA", 1265, "Europa", "XPAR"), ("NESN.ZU", 1400, "Europa", "XSWX"),
-        ("IBE.MC", 1330, "Europa", "XMAD"), ("ISP.MI", 1288, "Europa", "XMIL"),
-        ("IFX.DE", 1221, "Riserva EU", "XETR"), ("BNP.PA", 1238, "Riserva EU", "XPAR"),
-        ("ITX.MC", 1332, "Riserva EU", "XMAD"), ("SAN.MC", 7615, "Riserva EU", "XMAD"),
-        ("ENEL.MI", 1282, "Riserva EU", "XMIL"), ("ENI.MI", 1283, "Riserva EU", "XMIL"),
-        ("UCG.MI", 1307, "Riserva EU", "XMIL"),
-    ],
-    "hk": [
-        ("0700.HK", 2339, "Hong Kong", "XHKG"), ("9988.HK", 2402, "Hong Kong", "XHKG"),
-        ("1299.HK", 2334, "Hong Kong", "XHKG"), ("0941.HK", 2342, "Hong Kong", "XHKG"),
-        ("1810.HK", 1180, "Hong Kong", "XHKG"),
-    ],
-}
+# Titoli da tabella_simboli_eu_hk.csv (condivisa con segnali_rsi2.py): mercato -> [(simbolo, id, gruppo, MIC)]
+TABELLA = R2.leggi_tabella_eu_hk()
+TITOLI = {"eu": [], "hk": []}
+for _r in TABELLA:
+    TITOLI.setdefault(_r["mercato"], []).append((_r["simbolo"], _r["instrument_id"], _r["gruppo"], _r["borsa"]))
+INIZIO = {_r["instrument_id"]: pd.Timestamp(_r["inizio_demo"]) for _r in TABELLA}
+for _r in TABELLA:
+    if _r["borsa"] not in VALUTE or _r["mercato"] not in ("eu", "hk"):
+        raise SystemExit(f"tabella_simboli_eu_hk.csv: borsa o mercato non previsti per {_r['simbolo']}")
 NOME_MERCATO = {"eu": "EUROPA", "hk": "HONG KONG"}
 NOTA_ENTRATA = {
     "eu": "",
@@ -252,7 +243,6 @@ def ids_usa():
 def piano(mercato, analisi, segnali, conto, id_usa):
     """Decisione per ogni segnale (APRI/SALTA) e azioni per le posizioni aperte del mercato.
     Il tetto conta le posizioni RSI(2) di tutti i mercati. Contiene dati del conto: solo per Telegram."""
-    inizio_eu_hk = pd.Timestamp(INIZIO_EU_HK)
     inizio_usa = pd.Timestamp(R2.INIZIO_DEMO).date()
     tutti = {iid: (m, sym, mic) for m, lst in TITOLI.items() for sym, iid, _, mic in lst}
     per_sym = {t["simbolo"]: t for t in analisi["titoli"]}
@@ -266,7 +256,7 @@ def piano(mercato, analisi, segnali, conto, id_usa):
         if iid in tutti:
             m, sym, mic = tutti[iid]
             d = data_locale(p, mic)
-            if d is None or d < inizio_eu_hk:
+            if d is None or d < INIZIO[iid]:
                 continue
             espo += importo
             if m != mercato:
@@ -293,6 +283,8 @@ def piano(mercato, analisi, segnali, conto, id_usa):
                 azione = f"CHIUDERE domani prima della chiusura ({ch:%H:%M} ora italiana, {MAX_SEDUTE}a seduta)"
             else:
                 azione = "Mantenere (SL e TP impostati)"
+            if R2.avviso_importo(importo):
+                avvisi.append(R2.avviso_importo(importo))
             mie.append({"simbolo": sym, "sedute": sed, "R": R, "importo": importo, "azione": azione,
                         "avvisi": avvisi})
         elif iid in id_usa:
@@ -386,7 +378,7 @@ def testo(mercato, analisi, pn, adesso, conto_ok, motivo_conto="", in_ritardo=Fa
             sed = "?" if x["sedute"] is None else f"{x['sedute']}/{MAX_SEDUTE}"
             Rt = "" if x["R"] is None else f" · R {'+' if x['R'] >= 0 else ''}{fmt(x['R'], 2)}"
             av = (" · " + ", ".join(x["avvisi"])) if x["avvisi"] else ""
-            r.append(f"- {x['simbolo']}: seduta {sed}{Rt} · {x['azione']}{av}")
+            r.append(f"- {x['simbolo']}: seduta {sed}{Rt} · {fmt(x['importo'], 0)} $ · {x['azione']}{av}")
     r += ["", PREZZI_RIGA, BACKTEST_RIGA, "Strategia NON validata: solo conto demo."]
     return "\n".join(r)
 
@@ -481,6 +473,16 @@ def selftest():
 
     utc = timezone.utc
     T = pd.Timestamp
+    # 0. tabella condivisa: esattamente i 26 titoli approvati il 19/12 (stessi codici eToro)
+    attesi = {"eu": [("ASML.NV", 4509), ("SAP.DE", 1202), ("SIE.DE", 1200), ("ALV.DE", 1204), ("DTE.DE", 1207),
+                     ("MC.PA", 1253), ("OR.PA", 1256), ("SAN.PA", 1262), ("TTE.PA", 1246), ("AIR.PA", 1234),
+                     ("SU.PA", 1265), ("NESN.ZU", 1400), ("IBE.MC", 1330), ("ISP.MI", 1288), ("IFX.DE", 1221),
+                     ("BNP.PA", 1238), ("ITX.MC", 1332), ("SAN.MC", 7615), ("ENEL.MI", 1282), ("ENI.MI", 1283),
+                     ("UCG.MI", 1307)],
+              "hk": [("0700.HK", 2339), ("9988.HK", 2402), ("1299.HK", 2334), ("0941.HK", 2342), ("1810.HK", 1180)]}
+    check("tabella EU/HK = 26 titoli approvati (21 EU, 5 HK), stessi codici",
+          {m: [(a, b) for a, b, _, _ in TITOLI[m]] for m in ("eu", "hk")} == attesi)
+    check("data di inizio 19/12/2026 per tutti", set(INIZIO.values()) == {T("2026-12-19")})
     # 1. calendari (dicembre 2026; 24-25/12 Xetra chiusa)
     check("Xetra 18/12 ore 18:00 Roma -> 18/12",
           ultima_seduta_chiusa("XETR", datetime(2026, 12, 18, 17, 0, tzinfo=utc)) == T("2026-12-18"))
@@ -562,7 +564,7 @@ def selftest():
     tx = testo("eu", an2, pn, sera2, True)
     check("messaggio: APRI DTE.DE, € , apertura 07/01 09:00, ordini in attesa, posizioni EU",
           "APRI DTE.DE" in tx and "€" in tx and "apertura di 07/01 (09:00" in tx
-          and "Ordini in attesa: 1" in tx and "- SAP.DE: seduta 9/10" in tx)
+          and "Ordini in attesa: 1" in tx and "- SAP.DE: seduta 9/10" in tx and "1.000 $ · CHIUDERE" in tx)
     txh = testo("hk", analizza("hk", {}, sera2), {"azioni": [], "mie": [], "riepilogo": {}}, sera2, False, "prova")
     check("messaggio HK senza conto e senza dati", "CONTO DEMO NON LETTO" in txh and "HONG KONG" in txh)
     fogli = fogli_excel(an2, sg2)
