@@ -1,0 +1,73 @@
+# .github/workflows/screening_mensile.yml
+# Screening titoli mensile (senza PC) - versione 1.0
+#  - Automatico: 3 tentativi nella notte del martedi' + 1 run di riserva la domenica mattina, perche'
+#    GitHub puo' ritardare i run. Lo script lavora solo per il PRIMO martedi' del mese e si ferma da
+#    solo negli altri giorni o se il lavoro e' gia' fatto.
+#    Orari UTC -> Roma (inverno): dom 05:23 -> 06:23 | mar 00:23 -> 01:23, 02:23 -> 03:23, 04:23 -> 05:23
+#  - Manuale: Actions > Screening mensile > Run workflow (esegue subito).
+#  - Secrets usati: TWELVEDATA_API_KEY, POLYGON_API_KEY (facoltativa), ETORO_API_KEY, ETORO_USER_KEY,
+#    TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (solo per avvisare di un errore).
+#  - Risultati salvati nel repository: screening/risultati/ e screening/archivio/AAAA-MM/
+name: Screening mensile
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 0"
+    - cron: "23 0 * * 2"
+    - cron: "23 2 * * 2"
+    - cron: "23 4 * * 2"
+
+permissions:
+  contents: write              # per salvare i risultati nel repository
+
+concurrency:
+  group: screening-mensile     # gruppo proprio: non mette in coda i segnali RSI(2)
+  cancel-in-progress: false
+
+jobs:
+  screening:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main            # sempre l'ultima versione, anche se il run parte in ritardo
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installa dipendenze (versioni fissate)
+        run: pip install --quiet "pandas==2.2.3" "numpy==2.1.3" "requests==2.32.3" "yfinance==1.9.0"
+
+      - name: Selftest
+        run: python screening/screening_cloud.py selftest
+
+      - name: Esegui
+        env:
+          TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+          POLYGON_API_KEY: ${{ secrets.POLYGON_API_KEY }}
+          ETORO_API_KEY: ${{ secrets.ETORO_API_KEY }}
+          ETORO_USER_KEY: ${{ secrets.ETORO_USER_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODO: ${{ github.event_name == 'schedule' && 'auto' || 'manuale' }}
+        run: python screening/screening_cloud.py "$MODO"
+
+      - name: Salva i risultati nel repository
+        if: always()
+        run: |
+          [ -d screening/risultati ] || { echo "Nessun risultato da salvare."; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screening/risultati
+          [ -d screening/archivio ] && git add screening/archivio
+          if git diff --cached --quiet; then echo "Nessuna modifica."; exit 0; fi
+          git commit -m "Screening mensile: risultati $(TZ=Europe/Rome date +%F)"
+          for t in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && { echo "Salvato."; exit 0; }
+            sleep 5
+          done
+          echo "::error::Risultati NON salvati nel repository."
+          exit 1
