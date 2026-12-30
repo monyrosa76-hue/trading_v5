@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-screening_cloud.py - v1.0 - SCREENING TITOLI MENSILE (versione GitHub Actions)
+screening_cloud.py - v1.1 - SCREENING TITOLI MENSILE (versione GitHub Actions)
 
 Deriva da screening_paniere_v4.py: PARAMETRI, metriche, filtri e scelta del paniere sono identici.
 Cambia solo il contorno, per non dipendere piu' dal PC:
@@ -15,6 +15,12 @@ ATTENZIONE, prezzi eToro: NON rettificati per dividendi e azioni gratuite (esemp
 1 azione gratuita ogni 10 nel giugno 2026 -> performance 12 mesi 19% invece di 38%).
 Per questo eToro e' solo la riserva, e i titoli che la usano sono elencati in stato.json.
 
+OSSERVAZIONE (v1.1): in candidati.csv la colonna "stato" vale "attivo" oppure "osservazione".
+  - attivo escluso dai filtri per 2 mesi di fila -> stato.json lo propone per l'osservazione;
+  - in osservazione: non entra nel paniere, ma viene misurato ogni mese con gli stessi filtri;
+    appena li supera, stato.json lo propone per il ripescaggio tra gli attivi dal mese dopo.
+  Lo script propone soltanto: la colonna la cambia l'attivita' mensile di Claude (o Mony a mano).
+
 Uso:  python screening_cloud.py auto      primo martedi' del mese (o domenica/lunedi' prima); altrimenti esce
       python screening_cloud.py manuale   esegue subito
       python screening_cloud.py selftest  controlli della logica, senza rete
@@ -27,7 +33,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-VERSIONE = "1.0"
+VERSIONE = "1.1"
 
 # ----------- PARAMETRI (identici alla v4: non modificarli per far entrare un titolo) -----------
 MAX_VOL         = 30.0
@@ -41,6 +47,8 @@ STOP_SIGMA      = 2.0
 STOP_MIN, STOP_MAX = 6.0, 20.0
 RISK_EUR        = 10.0
 COOLDOWN_DAYS   = 28
+MESI_ESCLUSO    = 2      # mesi consecutivi di esclusione dai filtri prima dell'osservazione
+MAX_OSSERVAZIONE = 15
 
 # ----------- parametri tecnici -----------
 MIN_PUNTI    = 230      # sedute minime per usare una fonte (come v4)
@@ -104,8 +112,14 @@ def controlla_candidati(righe):
                 errori.append("riga %d: %s non valido" % (i, c))
         if r.get("etoro_id") and not r["etoro_id"].isdigit():
             errori.append("riga %d: etoro_id deve essere un numero" % i)
-    if not 5 <= len(righe) <= 25:
-        errori.append("servono da 5 a 25 candidati, trovati %d" % len(righe))
+        r["stato"] = r.get("stato") or "attivo"
+        if r["stato"] not in ("attivo", "osservazione"):
+            errori.append("riga %d: stato deve essere attivo oppure osservazione" % i)
+    attivi = sum(r["stato"] == "attivo" for r in righe)
+    if not 5 <= attivi <= 25:
+        errori.append("servono da 5 a 25 candidati attivi, trovati %d" % attivi)
+    if len(righe) - attivi > MAX_OSSERVAZIONE:
+        errori.append("massimo %d titoli in osservazione, trovati %d" % (MAX_OSSERVAZIONE, len(righe) - attivi))
     if errori:
         raise ValueError("candidati.csv: " + "; ".join(errori))
     return righe
@@ -261,25 +275,64 @@ def leggi_cooldown(percorso):
 
 
 # ----------- FILTRI E PANIERE (identici alla v4) -----------
+def esito_filtri(m, sym, cool):
+    if m["perf_12m_%"] <= 0:
+        return "ESCLUSO: crescita 12m non positiva"
+    if not (m["ultimo"] > m["sma200"] and m["sma50"] > m["sma200"]):
+        return "ESCLUSO: trend non confermato (SMA50/SMA200)"
+    if m["vol_annua_%"] > MAX_VOL:
+        return f"ESCLUSO: volatilità {m['vol_annua_%']:.0f}% > {MAX_VOL:.0f}%"
+    if m["max_drawdown_%"] < MAX_DD:
+        return f"ESCLUSO: drawdown {m['max_drawdown_%']:.0f}% oltre {MAX_DD:.0f}%"
+    if sym in cool and (OGGI - cool[sym]).days < COOLDOWN_DAYS:
+        return f"ESCLUSO: cooldown dopo stop del {cool[sym]}"
+    if m["dist_sma50_%"] > HYPE_DIST_SMA50 or m["rsi14"] > HYPE_RSI:
+        return "IN ATTESA: prezzo esteso (attendere un ritracciamento)"
+    return "IDONEO"
+
+
+def escluso_dai_filtri(esito):
+    """Vero solo per i filtri su prezzo e trend: cooldown, settore, correlazione e attesa non contano."""
+    return str(esito).startswith("ESCLUSO") and "cooldown" not in str(esito)
+
+
+def mesi_esclusi(sym, esito_oggi, mese, archivio):
+    """Quanti mesi di fila, compreso questo, il titolo e' escluso dai filtri (un mese senza archivio interrompe)."""
+    if not escluso_dai_filtri(esito_oggi):
+        return 0
+    n, (a, m) = 1, map(int, mese.split("-"))
+    while n < 24:
+        a, m = (a - 1, 12) if m == 1 else (a, m - 1)
+        try:
+            prec = pd.read_csv(os.path.join(archivio, "%d-%02d" % (a, m), "risultati_screening.csv")).set_index("ticker")
+        except (OSError, ValueError, KeyError):
+            break
+        if sym not in prec.index or not escluso_dai_filtri(prec.loc[sym, "esito"]):
+            break
+        n += 1
+    return n
+
+
+def osserva(data, fonte, sector, cool):
+    """Titoli in osservazione: stessi filtri degli attivi, ma mai nel paniere."""
+    rows = []
+    for sym, s in data.items():
+        m = metrics(s)
+        esito = esito_filtri(m, sym, cool)
+        m.update(ticker=sym, settore=sector[sym], fonte=fonte[sym], ultima_seduta=str(s.index[-1].date()), esito=esito,
+                 ripescabile="si" if esito == "IDONEO" or esito.startswith("IN ATTESA") else "no")
+        rows.append(m)
+    return pd.DataFrame(rows, columns=["ticker", "ripescabile", "esito", "settore", "fonte", "perf_12m_%", "mom_12_1_%",
+                                       "max_drawdown_%", "vol_annua_%", "dist_sma50_%", "rsi14", "ultimo", "sma50",
+                                       "sma200", "ultima_seduta"]).set_index("ticker")
+
+
 def seleziona(data, fonte, sector, cool):
     rows = []
     for sym, s in data.items():
         m = metrics(s)
         m.update(ticker=sym, fonte=fonte[sym], settore=sector[sym], ultima_seduta=str(s.index[-1].date()))
-        if m["perf_12m_%"] <= 0:
-            m["esito"] = "ESCLUSO: crescita 12m non positiva"
-        elif not (m["ultimo"] > m["sma200"] and m["sma50"] > m["sma200"]):
-            m["esito"] = "ESCLUSO: trend non confermato (SMA50/SMA200)"
-        elif m["vol_annua_%"] > MAX_VOL:
-            m["esito"] = f"ESCLUSO: volatilità {m['vol_annua_%']:.0f}% > {MAX_VOL:.0f}%"
-        elif m["max_drawdown_%"] < MAX_DD:
-            m["esito"] = f"ESCLUSO: drawdown {m['max_drawdown_%']:.0f}% oltre {MAX_DD:.0f}%"
-        elif sym in cool and (OGGI - cool[sym]).days < COOLDOWN_DAYS:
-            m["esito"] = f"ESCLUSO: cooldown dopo stop del {cool[sym]}"
-        elif m["dist_sma50_%"] > HYPE_DIST_SMA50 or m["rsi14"] > HYPE_RSI:
-            m["esito"] = "IN ATTESA: prezzo esteso (attendere un ritracciamento)"
-        else:
-            m["esito"] = "IDONEO"
+        m["esito"] = esito_filtri(m, sym, cool)
         m["score_rischio_rend"] = m["mom_12_1_%"] / m["vol_annua_%"] if m["vol_annua_%"] > 0 else np.nan
         rows.append(m)
     df = pd.DataFrame(rows).set_index("ticker").sort_values("score_rischio_rend", ascending=False)
@@ -378,11 +431,20 @@ def esegui(mese, tipo):
         else:
             mancanti.append(sym)
             log("    [ESCLUSO] nessuna fonte disponibile")
-    if len(data) < MIN_COPERTI * len(cand):
-        raise RuntimeError("dati per soli %d candidati su %d" % (len(data), len(cand)))
+    attivi = [r["simbolo"] for r in cand if r["stato"] == "attivo"]
+    in_oss = [r["simbolo"] for r in cand if r["stato"] == "osservazione"]
+    data_oss = {s: data.pop(s) for s in in_oss if s in data}
+    if len(data) < MIN_COPERTI * len(attivi):
+        raise RuntimeError("dati per soli %d candidati attivi su %d" % (len(data), len(attivi)))
 
     sector = {r["simbolo"]: r["settore"] for r in cand}
-    df, chosen = seleziona(data, fonte, sector, leggi_cooldown(os.path.join(QUI, "storico_stop.csv")))
+    cool = leggi_cooldown(os.path.join(QUI, "storico_stop.csv"))
+    df, chosen = seleziona(data, fonte, sector, cool)
+    oss = osserva(data_oss, fonte, sector, cool)
+    esclusi = {s: mesi_esclusi(s, df.loc[s, "esito"], mese, ARCHIVIO) for s in df.index}
+    esclusi = {s: n for s, n in esclusi.items() if n}
+    da_osservare = [s for s, n in esclusi.items() if n >= MESI_ESCLUSO]
+    da_ripescare = oss.index[oss["ripescabile"] == "si"].tolist()
     pan = df.loc[chosen, COLS]
     log("\n=== SCREENING (ordinato per rendimento/rischio) ===")
     log(df[["esito", "fonte", "perf_12m_%", "max_drawdown_%", "vol_annua_%", "dist_sma50_%", "rsi14"]]
@@ -395,6 +457,13 @@ def esegui(mese, tipo):
         log(pan[["settore", "stop_%", "prezzo_stop", "esposizione_€", "range95_30gg"]].to_string())
     log("\nesposizione_€ = importo da investire SENZA LEVA per perdere circa %.0f € allo stop." % RISK_EUR)
     log("range95_30gg = oscillazione 'normale' a 30 giorni (drift zero): NON è una previsione.")
+
+    log("\n=== CANDIDATI: OSSERVAZIONE E RIPESCAGGIO ===")
+    log("Mesi di fila di esclusione dai filtri: " + (", ".join("%s %d" % x for x in esclusi.items()) or "nessuno"))
+    log("Proposti per l'osservazione (%d mesi o piu'): %s" % (MESI_ESCLUSO, ", ".join(da_osservare) or "nessuno"))
+    if len(oss):
+        log(oss[["ripescabile", "esito", "perf_12m_%", "vol_annua_%", "dist_sma50_%"]].round(1).to_string())
+    log("Proposti per il ripescaggio dal mese prossimo: " + (", ".join(da_ripescare) or "nessuno"))
 
     bench = {}
     for nome, f, sim in (("yfinance", da_yahoo, "IWDA.AS"), ("yfinance", da_yahoo, "URTH"),
@@ -450,14 +519,17 @@ def esegui(mese, tipo):
     os.makedirs(RISULTATI, exist_ok=True)
     df[COLS].round(2).to_csv(os.path.join(RISULTATI, "risultati_screening.csv"))
     pan.round(2).to_csv(os.path.join(RISULTATI, "paniere_finale.csv"))
+    oss.round(2).to_csv(os.path.join(RISULTATI, "osservazione.csv"))
     pd.DataFrame(xr, columns=["ticker", "fonte_primaria", "seconda_fonte", "perf_primaria_%", "dd_primario_%",
                               "esito", "delta_perf_pp", "delta_dd_pp", "delta_polygon_pp"]
                  ).to_csv(os.path.join(RISULTATI, "cross_validazione.csv"), index=False)
     return {"ok": True, "mese": mese, "tipo": tipo, "data_run": OGGI.isoformat(),
             "ora_fine": dt.datetime.now(ZoneInfo("Europe/Rome")).strftime("%Y-%m-%d %H:%M"),
             "versione": VERSIONE, "ultima_seduta": str(df["ultima_seduta"].max()),
-            "candidati": len(cand), "con_dati": len(data), "senza_dati": mancanti,
-            "prezzi_non_rettificati": [s for s in data if fonte[s] == "eToro"],
+            "candidati": len(attivi), "con_dati": len(data), "senza_dati": mancanti,
+            "in_osservazione": in_oss, "mesi_esclusi": esclusi,
+            "proposti_osservazione": da_osservare, "proposti_ripescaggio": da_ripescare,
+            "prezzi_non_rettificati": [s for s in fonte if fonte[s] == "eToro"],
             "paniere": chosen, "in_attesa": df[df["esito"].str.startswith("IN ATTESA")].index.tolist(),
             "benchmark": bench}
 
@@ -478,7 +550,7 @@ def main(modo):
         scrivi_log()
         dest = os.path.join(ARCHIVIO, mese)
         os.makedirs(dest, exist_ok=True)
-        for n in ("risultati_screening.csv", "paniere_finale.csv", "cross_validazione.csv", "stato.json",
+        for n in ("risultati_screening.csv", "paniere_finale.csv", "cross_validazione.csv", "osservazione.csv", "stato.json",
                   "log_ultimo_run.txt"):
             shutil.copy(os.path.join(RISULTATI, n), dest)
         shutil.copy(os.path.join(QUI, "candidati.csv"), dest)
@@ -549,6 +621,25 @@ def selftest():
     if scelti:
         df2, sc2 = seleziona(dati, {k: "t" for k in dati}, sett, {scelti[0]: OGGI - dt.timedelta(days=5)})
         assert "cooldown" in df2.loc[scelti[0], "esito"] and scelti[0] not in sc2
+    # osservazione e ripescaggio
+    o = osserva({"GIU": dati["GIU"], "SU": serie(.15, .12)}, {"GIU": "t", "SU": "t"}, {"GIU": "X", "SU": "X"}, {})
+    assert o.loc["GIU", "ripescabile"] == "no" and o.loc["SU", "ripescabile"] == "si"
+    assert len(osserva({}, {}, {}, {})) == 0
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        for me, es in (("2026-10", "ESCLUSO: trend"), ("2026-12", "ESCLUSO: trend")):
+            os.makedirs(os.path.join(t, me))
+            pd.DataFrame({"ticker": ["Z"], "esito": [es]}).to_csv(os.path.join(t, me, "risultati_screening.csv"), index=False)
+        assert mesi_esclusi("Z", "ESCLUSO: crescita", "2027-01", t) == 2      # novembre manca: il conto si ferma
+        assert mesi_esclusi("Z", "IDONEO", "2027-01", t) == 0 and mesi_esclusi("NUOVO", "ESCLUSO: x", "2027-01", t) == 1
+        assert mesi_esclusi("Z", "ESCLUSO: cooldown dopo stop", "2027-01", t) == 0
+    for guasto in ([{"simbolo": "OK", "settore": "S", "stato": "boh"}],
+                   [{"simbolo": "Q%d" % i, "settore": "S", "stato": "osservazione"} for i in range(16)]):
+        try:
+            controlla_candidati(buone + guasto)
+        except ValueError:
+            continue
+        raise AssertionError("stato errato accettato")
     OGGI, START = vero
     RIGHE_LOG.clear()
     print("SELFTEST OK")
