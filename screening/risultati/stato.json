@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "mese": "2026-12",
+  "tipo": "manuale",
+  "data_run": "2026-12-30",
+  "ora_fine": "2026-12-30 09:35",
+  "versione": "1.0",
+  "ultima_seduta": "2026-12-29",
+  "candidati": 15,
+  "con_dati": 15,
+  "senza_dati": [],
+  "prezzi_non_rettificati": [],
+  "paniere": [
+    "KO",
+    "AI.PA",
+    "IBE.MC",
+    "JNJ",
+    "GILD",
+    "PG"
+  ],
+  "in_attesa": [],
+  "benchmark": {
+    "simbolo": "IWDA.AS",
+    "fonte": "yfinance",
+    "perf_12m_%": 18.6,
+    "perf_6m_%": 5.7,
+    "vol_annua_%": 13.2,
+    "max_drawdown_%": -7.5,
+    "paniere_media_12m_%": 30.1,
+    "paniere_media_6m_%": 14.2
+  }
+}
