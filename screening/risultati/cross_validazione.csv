@@ -1,7 +1,7 @@
 ticker,fonte_primaria,seconda_fonte,perf_primaria_%,dd_primario_%,esito,delta_perf_pp,delta_dd_pp,delta_polygon_pp
+AI.PA,yfinance,eToro,32.71,-9.51,DISCREPANZA RILEVANTE,14.82,3.94,
 KO,TwelveData,yfinance,34.98,-8.5,DISCREPANZA RILEVANTE,3.38,0.63,0.0
-AI.PA,yfinance,eToro,33.5,-9.51,DISCREPANZA RILEVANTE,15.61,3.94,
-IBE.MC,yfinance,eToro,32.96,-8.16,DISCREPANZA RILEVANTE,4.87,1.97,
+IBE.MC,yfinance,eToro,31.37,-8.16,DISCREPANZA RILEVANTE,2.2,1.97,
 JNJ,TwelveData,yfinance,25.17,-11.49,DISCREPANZA RILEVANTE,2.65,0.44,0.0
 GILD,TwelveData,yfinance,32.81,-22.03,DISCREPANZA RILEVANTE,3.08,0.44,0.0
 PG,TwelveData,yfinance,21.26,-16.15,DISCREPANZA RILEVANTE,3.52,0.63,0.0

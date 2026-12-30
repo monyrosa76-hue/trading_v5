@@ -1,16 +1,16 @@
-simbolo,twelvedata,polygon,etoro_id,settore
-WMT,WMT,WMT,9120,Consumo difensivo
-KO,KO,KO,2494,Consumo difensivo
-PG,PG,PG,2898,Consumo difensivo
-JNJ,JNJ,JNJ,2877,Salute
-GILD,GILD,GILD,14763,Salute
-SO,SO,SO,14839,Utility
-ROP.SW,,,1402,Salute
-NESN.SW,,,1400,Consumo difensivo
-IBE.MC,,,1330,Utility
-NG.L,,,2057,Utility
-AI.PA,,,1233,Materiali/Gas industriali
-TSM,TSM,TSM,9412,Semiconduttori
-Z74.SI,,,,Telecomunicazioni
-7203.T,,,14646,Auto
-0700.HK,,,2339,Tecnologia/Internet
+simbolo,twelvedata,polygon,etoro_id,settore,stato
+WMT,WMT,WMT,9120,Consumo difensivo,attivo
+KO,KO,KO,2494,Consumo difensivo,attivo
+PG,PG,PG,2898,Consumo difensivo,attivo
+JNJ,JNJ,JNJ,2877,Salute,attivo
+GILD,GILD,GILD,14763,Salute,attivo
+SO,SO,SO,14839,Utility,attivo
+ROP.SW,,,1402,Salute,attivo
+NESN.SW,,,1400,Consumo difensivo,attivo
+IBE.MC,,,1330,Utility,attivo
+NG.L,,,2057,Utility,attivo
+AI.PA,,,1233,Materiali/Gas industriali,attivo
+TSM,TSM,TSM,9412,Semiconduttori,attivo
+Z74.SI,,,,Telecomunicazioni,attivo
+7203.T,,,14646,Auto,attivo
+0700.HK,,,2339,Tecnologia/Internet,attivo

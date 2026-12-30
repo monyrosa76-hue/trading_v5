@@ -1,4 +1,4 @@
-Screening 2026-12 | versione 1.0 | run manuale | oggi 2026-12-30 (Europe/Rome)
+Screening 2026-12 | versione 1.1 | run manuale | oggi 2026-12-30 (Europe/Rome)
 Finestra dati: 2025-11-05 -> ultima seduta chiusa prima di oggi
 Chiavi presenti: TWELVEDATA_API_KEY, POLYGON_API_KEY, ETORO_API_KEY, ETORO_USER_KEY
 
@@ -19,11 +19,11 @@ Chiavi presenti: TWELVEDATA_API_KEY, POLYGON_API_KEY, ETORO_API_KEY, ETORO_USER_
 [ 8/15] NESN.SW
     yfinance: 287 sedute fino al 2026-12-29
 [ 9/15] IBE.MC
-    yfinance: 292 sedute fino al 2026-12-28
+    yfinance: 293 sedute fino al 2026-12-29
 [10/15] NG.L
-    yfinance: 289 sedute fino al 2026-12-24
+    yfinance: 290 sedute fino al 2026-12-29
 [11/15] AI.PA
-    yfinance: 292 sedute fino al 2026-12-28
+    yfinance: 293 sedute fino al 2026-12-29
 [12/15] TSM
     TwelveData: 288 sedute fino al 2026-12-29
 [13/15] Z74.SI
@@ -36,9 +36,9 @@ Chiavi presenti: TWELVEDATA_API_KEY, POLYGON_API_KEY, ETORO_API_KEY, ETORO_USER_
 === SCREENING (ordinato per rendimento/rischio) ===
                                                 esito       fonte  perf_12m_%  max_drawdown_%  vol_annua_%  dist_sma50_%  rsi14
 ticker                                                                                                                         
+AI.PA                                         PANIERE    yfinance        32.7            -9.5         18.1          -0.1   49.0
 KO                                            PANIERE  TwelveData        35.0            -8.5         19.0          -0.4   51.2
-AI.PA                                         PANIERE    yfinance        33.5            -9.5         18.1           0.4   50.8
-IBE.MC                                        PANIERE    yfinance        33.0            -8.2         15.2           4.5   64.6
+IBE.MC                                        PANIERE    yfinance        31.4            -8.2         15.2           3.8   61.1
 JNJ                                           PANIERE  TwelveData        25.2           -11.5         21.5          -2.8   46.4
 GILD                                          PANIERE  TwelveData        32.8           -22.0         27.9          -0.1   52.7
 ROP.SW             SCARTATO: già 2 titoli nel settore    yfinance        28.4           -17.1         21.9           2.1   58.7
@@ -46,7 +46,7 @@ PG                                            PANIERE  TwelveData        21.3   
 NESN.SW                    IDONEO (fuori dai primi 6)    yfinance        14.5           -13.6         21.5           0.9   52.2
 WMT                        IDONEO (fuori dai primi 6)  TwelveData        10.7           -23.5         26.2          -0.1   52.1
 SO                         IDONEO (fuori dai primi 6)  TwelveData         7.5           -16.9         17.6           0.8   55.0
-NG.L                       IDONEO (fuori dai primi 6)    yfinance        10.8           -21.1         22.0           1.8   58.7
+NG.L                       IDONEO (fuori dai primi 6)    yfinance        10.9           -21.1         22.0           1.3   55.8
 TSM      ESCLUSO: trend non confermato (SMA50/SMA200)  TwelveData        13.8           -34.7         47.3          -8.2   45.2
 7203.T                  ESCLUSO: volatilità 34% > 30%    yfinance        10.2           -30.9         34.4           6.3   60.8
 Z74.SI             ESCLUSO: crescita 12m non positiva    yfinance        -1.5           -21.5         21.3           4.7   63.1
@@ -55,9 +55,9 @@ Z74.SI             ESCLUSO: crescita 12m non positiva    yfinance        -1.5   
 === PANIERE FINALE (6 titoli) ===
                           settore  stop_%  prezzo_stop  esposizione_€     range95_30gg
 ticker                                                                                
+AI.PA   Materiali/Gas industriali    10.5     166.5455           96.0  167.53 – 206.51
 KO              Consumo difensivo    11.0      84.2870           91.0   84.84 – 105.71
-AI.PA   Materiali/Gas industriali    10.5     167.0328           96.0  168.02 – 207.10
-IBE.MC                    Utility     8.7      21.8455          114.0    21.93 – 26.13
+IBE.MC                    Utility     8.7      21.7359          114.0    21.82 – 26.00
 JNJ                        Salute    12.4     227.5052           80.0  229.43 – 294.19
 GILD                       Salute    16.1     139.1479           62.0  141.19 – 194.91
 PG              Consumo difensivo    11.7     154.7117           85.0  155.88 – 197.17
@@ -65,17 +65,22 @@ PG              Consumo difensivo    11.7     154.7117           85.0  155.88 �
 esposizione_€ = importo da investire SENZA LEVA per perdere circa 10 € allo stop.
 range95_30gg = oscillazione 'normale' a 30 giorni (drift zero): NON è una previsione.
 
-Benchmark MSCI World: {"simbolo": "IWDA.AS", "fonte": "yfinance", "perf_12m_%": 18.6, "perf_6m_%": 5.7, "vol_annua_%": 13.2, "max_drawdown_%": -7.5, "paniere_media_12m_%": 30.1, "paniere_media_6m_%": 14.2}
+=== CANDIDATI: OSSERVAZIONE E RIPESCAGGIO ===
+Mesi di fila di esclusione dai filtri: TSM 1, 7203.T 1, Z74.SI 1, 0700.HK 1
+Proposti per l'osservazione (2 mesi o piu'): nessuno
+Proposti per il ripescaggio dal mese prossimo: nessuno
+
+Benchmark MSCI World: {"simbolo": "IWDA.AS", "fonte": "yfinance", "perf_12m_%": 19.2, "perf_6m_%": 5.5, "vol_annua_%": 13.2, "max_drawdown_%": -7.5, "paniere_media_12m_%": 29.7, "paniere_media_6m_%": 14.7}
 Le medie del paniere sono performance PASSATE dei titoli scelti oggi: non sono il risultato del paniere e non sono una previsione.
 
 === CROSS-VALIDAZIONE PANIERE (2a e 3a fonte) ===
+AI.PA     DISCREPANZA RILEVANTE | 2a fonte eToro | Δ perf 14.82 pp | Δ DD 3.94 pp | Δ Polygon None pp
 KO        DISCREPANZA RILEVANTE | 2a fonte yfinance | Δ perf 3.38 pp | Δ DD 0.63 pp | Δ Polygon 0.0 pp
-AI.PA     DISCREPANZA RILEVANTE | 2a fonte eToro | Δ perf 15.61 pp | Δ DD 3.94 pp | Δ Polygon None pp
-IBE.MC    DISCREPANZA RILEVANTE | 2a fonte eToro | Δ perf 4.87 pp | Δ DD 1.97 pp | Δ Polygon None pp
+IBE.MC    DISCREPANZA RILEVANTE | 2a fonte eToro | Δ perf 2.2 pp | Δ DD 1.97 pp | Δ Polygon None pp
 JNJ       DISCREPANZA RILEVANTE | 2a fonte yfinance | Δ perf 2.65 pp | Δ DD 0.44 pp | Δ Polygon 0.0 pp
 GILD      DISCREPANZA RILEVANTE | 2a fonte yfinance | Δ perf 3.08 pp | Δ DD 0.44 pp | Δ Polygon 0.0 pp
 PG        DISCREPANZA RILEVANTE | 2a fonte yfinance | Δ perf 3.52 pp | Δ DD 0.63 pp | Δ Polygon 0.0 pp
 Nota: Yahoo e' rettificato per dividendi e azioni gratuite, eToro no. Differenze di alcuni punti sui titoli ad alto dividendo sono attese.
 
 Questa è una simulazione didattica e non costituisce un consiglio di investimento.
-Fine 2026-12-30 09:35
+Fine 2026-12-30 11:36
